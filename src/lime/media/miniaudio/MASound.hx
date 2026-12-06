@@ -32,6 +32,22 @@ abstract MASound(MANode) from MANode to MANode
 		#end
 	}
 
+	public function add_tap(pRingBuffer:MAAudioRingBuffer, inPost:Bool):Bool
+	{
+		#if (lime_cffi && lime_miniaudio && !macro)
+		return NativeCFFI.lime_ma_sound_add_tap(this, pRingBuffer, inPost);
+		#else
+		return false;
+		#end
+	}
+
+	public function remove_tap(pRingBuffer:MAAudioRingBuffer, inPost:Bool):Void
+	{
+		#if (lime_cffi && lime_miniaudio && !macro)
+		NativeCFFI.lime_ma_sound_remove_tap(this, pRingBuffer, inPost);
+		#end
+	}
+
 	public function get_engine():MAEngine
 	{
 		#if (lime_cffi && lime_miniaudio && !macro)

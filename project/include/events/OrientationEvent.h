@@ -1,17 +1,14 @@
 #pragma once
 
-#include <hx/CFFIPrime.h>
-#include <system/ValuePointer.h>
+#include <system/CFFI.h>
 
 namespace lime
 {
 
 	enum OrientationEventType
 	{
-
 		DISPLAY_ORIENTATION_CHANGE,
 		DEVICE_ORIENTATION_CHANGE
-
 	};
 
 	struct OrientationEvent
@@ -20,8 +17,8 @@ namespace lime
 		int display;
 		OrientationEventType type;
 
-		static ValuePointer *callback;
-		static ValuePointer *eventObject;
+		static AutoGCRoot *callback;
+		static AutoGCRoot *eventObject;
 
 		OrientationEvent();
 

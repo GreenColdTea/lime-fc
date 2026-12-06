@@ -1,13 +1,10 @@
 package lime.utils;
 
-import haxe.io.Path;
-
 import lime.app.Event;
 import lime.app.Future;
 import lime.app.Promise;
 import lime.media.AudioBuffer;
 import lime.graphics.Image;
-import lime.net.HTTPRequest;
 import lime.text.Font;
 import lime.utils.AssetType;
 
@@ -91,7 +88,7 @@ class AssetLibrary
 				{
 					var libraryClass = Type.resolveClass(manifest.libraryType);
 
-					if (libraryClass != null)
+					if (__isAssetLibrary(libraryClass))
 					{
 						library = Type.createInstance(libraryClass, manifest.libraryArgs);
 					}
@@ -130,7 +127,7 @@ class AssetLibrary
 		{
 			var libraryClass = Type.resolveClass(manifest.libraryType);
 
-			if (libraryClass != null)
+			if (__isAssetLibrary(libraryClass))
 			{
 				library = Type.createInstance(libraryClass, manifest.libraryArgs);
 			}
@@ -573,15 +570,12 @@ class AssetLibrary
 		}
 		else
 		{
-			var request = new HTTPRequest<String>();
-			var future = request.load(getPath(id));
-			#if (html5 && js)
-			future.onComplete(function(text)
+			return Bytes.loadFromFile(getPath(id)).then(function(bytes)
 			{
+				var text = bytes.getString(0, bytes.length);
 				cachedText.set(id, text);
+				return Future.withValue(text);
 			});
-			#end
-			return future;
 		}
 	}
 
@@ -806,6 +800,19 @@ class AssetLibrary
 				bytesTotal += sizes.get(id);
 			}
 		}
+	}
+
+	@:noCompletion private static function __isAssetLibrary(cls:Class<Dynamic>):Bool
+	{
+		while (cls != null)
+		{
+			if (cls == AssetLibrary)
+				return true;
+
+			cls = Type.getSuperClass(cls);
+		}
+
+		return false;
 	}
 
 	@:noCompletion private function __resolvePath(path:String):String

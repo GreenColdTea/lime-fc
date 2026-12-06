@@ -1,20 +1,17 @@
 #pragma once
 
-#include <hx/CFFIPrime.h>
-#include <system/ValuePointer.h>
+#include <system/CFFI.h>
 
 namespace lime
 {
 
 	enum GamepadEventType
 	{
-
 		GAMEPAD_AXIS_MOVE,
 		GAMEPAD_BUTTON_DOWN,
 		GAMEPAD_BUTTON_UP,
 		GAMEPAD_CONNECT,
 		GAMEPAD_DISCONNECT
-
 	};
 
 	struct GamepadEvent
@@ -26,8 +23,8 @@ namespace lime
 		double axisValue;
 		double timestamp;
 
-		static ValuePointer *callback;
-		static ValuePointer *eventObject;
+		static AutoGCRoot *callback;
+		static AutoGCRoot *eventObject;
 
 		GamepadEvent();
 

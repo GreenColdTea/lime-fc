@@ -1,20 +1,17 @@
 #pragma once
 
-#include <hx/CFFIPrime.h>
 #include <stdint.h>
-#include <system/ValuePointer.h>
+#include <system/CFFI.h>
 
 namespace lime
 {
 
 	enum MouseEventType
 	{
-
 		MOUSE_DOWN,
 		MOUSE_UP,
 		MOUSE_MOVE,
 		MOUSE_WHEEL
-
 	};
 
 	struct MouseEvent
@@ -28,8 +25,8 @@ namespace lime
 		double y;
 		int clickCount;
 
-		static ValuePointer *callback;
-		static ValuePointer *eventObject;
+		static AutoGCRoot *callback;
+		static AutoGCRoot *eventObject;
 
 		MouseEvent();
 

@@ -1,24 +1,21 @@
 #pragma once
 
-#include <hx/CFFIPrime.h>
-#include <system/ValuePointer.h>
+#include <system/CFFI.h>
 
 namespace lime
 {
 
 	enum ClipboardEventType
 	{
-
 		CLIPBOARD_UPDATE
-
 	};
 
 	struct ClipboardEvent
 	{
 		ClipboardEventType type;
 
-		static ValuePointer *callback;
-		static ValuePointer *eventObject;
+		static AutoGCRoot *callback;
+		static AutoGCRoot *eventObject;
 
 		ClipboardEvent();
 

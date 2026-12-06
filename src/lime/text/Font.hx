@@ -1,15 +1,13 @@
 package lime.text;
 
-import haxe.io.Bytes;
-
 import lime._internal.backend.native.NativeCFFI;
 import lime.app.Future;
 import lime.app.Promise;
 import lime.graphics.Image;
 import lime.graphics.ImageBuffer;
 import lime.math.Vector2;
-import lime.net.HTTPRequest;
 import lime.utils.Assets;
+import lime.utils.Bytes;
 import lime.utils.UInt8Array;
 
 #if (js && html5)
@@ -226,13 +224,14 @@ class Font
 		if (bytes == null)
 			return cast Future.withError("Could not load font from empty data");
 
+		#if (js && html5)
 		var font = new Font();
+
 		font.__fromBytes(bytes);
 
-		#if (js && html5)
 		return font.__loadWebFont();
 		#else
-		return Future.withValue(font);
+		return Future.ofWork(fromBytes.bind(bytes));
 		#end
 	}
 
@@ -248,9 +247,7 @@ class Font
 		if (path == null || path == "")
 			return cast Future.withError("Could not load font: empty path");
 
-		var request = new HTTPRequest<Bytes>();
-
-		return request.load(path).then(function(bytes)
+		return Bytes.loadFromFile(path).then(function(bytes)
 		{
 			if (bytes == null)
 				return cast Future.withError("Could not load font: " + path);
@@ -258,15 +255,7 @@ class Font
 			return loadFromBytes(bytes);
 		});
 		#else
-		var request = new HTTPRequest<Font>();
-
-		return request.load(path).then(function(font)
-		{
-			if (font != null)
-				return Future.withValue(font);
-			else
-				return cast Future.withError("");
-		});
+		return Future.ofWork(fromFile.bind(path));
 		#end
 	}
 
@@ -381,13 +370,9 @@ class Font
 	public function renderGlyph(glyph:Glyph, ?flags:Int = 0):Image
 	{
 		#if (lime_cffi && !macro)
-		// Allocate an estimated buffer size
 		var bytes:Bytes = Bytes.alloc(0);
 
-		// Call native function to render glyph and get byte data
-		bytes = NativeCFFI.lime_font_render_glyph(src, glyph, bytes, flags);
-
-		if (bytes != null && bytes.length > 0)
+		if (NativeCFFI.lime_font_render_glyph(src, glyph, bytes, flags) > 0)
 		{
 			var dataPosition = 0;
 
@@ -462,13 +447,9 @@ class Font
 			glyphList.push(key);
 		}
 
-		// Allocate an estimated buffer size
 		var bytes:Bytes = Bytes.alloc(0);
 
-		// Call native function to render glyphs and get byte data
-		bytes = NativeCFFI.lime_font_render_glyphs(src, glyphList, bytes, flags);
-
-		if (bytes != null && bytes.length > 0)
+		if (NativeCFFI.lime_font_render_glyphs(src, glyphList, bytes, flags) > 0)
 		{
 			var bytesPosition = 0;
 			var count = bytes.getInt32(bytesPosition);

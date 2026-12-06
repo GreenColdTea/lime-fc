@@ -14,7 +14,9 @@ class MAEngineConfig
 	public var listenerCount:Int;
 	public var channels:Int;
 	public var sampleRate:Int;
-	public var processingSizeInFrames:Int;
+	public var periodSizeInFrames:Int;
+	public var periodSizeInMilliseconds:Int;
+	public var periods:Int;
 	public var spatializationVolumeSmoothTimeInFrames:Int;
 	public var spatializationVolumeSmoothTimeInMilliseconds:Int;
 	public var defaultVolumeSmoothTimeInFrames:Int;
@@ -22,7 +24,6 @@ class MAEngineConfig
 	public var noAutoStart:Bool;
 	public var noDevice:Bool;
 	public var noClip:Bool;
-	public var onProcess:(pFramesOut:CFFIPointer, frameCount:Dynamic) -> Void;
 
 	public function new():Void
 	{
@@ -30,7 +31,9 @@ class MAEngineConfig
 		listenerCount = 0;
 		channels = 0;
 		sampleRate = 0;
-		processingSizeInFrames = 0;
+		periodSizeInFrames = 0;
+		periodSizeInMilliseconds = 0;
+		periods = 0;
 		spatializationVolumeSmoothTimeInFrames = 0;
 		spatializationVolumeSmoothTimeInMilliseconds = 0;
 		defaultVolumeSmoothTimeInFrames = 0;
@@ -38,7 +41,6 @@ class MAEngineConfig
 		noAutoStart = false;
 		noDevice = false;
 		noClip = false;
-		onProcess = null;
 	}
 
 	public function toDynamicObject():Dynamic
@@ -48,15 +50,16 @@ class MAEngineConfig
 			listenerCount: listenerCount,
 			channels: channels,
 			sampleRate: sampleRate,
-			processingSizeInFrames: processingSizeInFrames,
+			periodSizeInFrames: periodSizeInFrames,
+			periodSizeInMilliseconds: periodSizeInMilliseconds,
+			periods: periods,
 			spatializationVolumeSmoothTimeInFrames: spatializationVolumeSmoothTimeInFrames,
 			spatializationVolumeSmoothTimeInMilliseconds: spatializationVolumeSmoothTimeInMilliseconds,
 			defaultVolumeSmoothTimeInFrames: defaultVolumeSmoothTimeInFrames,
 			preMixStackSizeInBytes: preMixStackSizeInBytes,
 			noAutoStart: noAutoStart,
 			noDevice: noDevice,
-			noClip: noClip,
-			onProcess: onProcess
+			noClip: noClip
 		}
 	}
 }

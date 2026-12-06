@@ -1,7 +1,7 @@
 #pragma once
 
-#include <hx/CFFIPrime.h>
 #include <SDL3/SDL.h>
+#include <system/CFFI.h>
 #include <ui/Window.h>
 
 namespace lime
@@ -48,6 +48,10 @@ namespace lime
 #endif
 
 		static Application *currentApplication;
+
+#ifdef IPHONE
+		static Window *currentWindow;
+#endif
 	};
 
 } // namespace lime

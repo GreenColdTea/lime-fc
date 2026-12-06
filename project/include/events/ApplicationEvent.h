@@ -1,18 +1,15 @@
 #pragma once
 
-#include <hx/CFFIPrime.h>
-#include <system/ValuePointer.h>
+#include <system/CFFI.h>
 
 namespace lime
 {
 
 	enum ApplicationEventType
 	{
-
 		THEME_CHANGE,
 		UPDATE,
 		EXIT
-
 	};
 
 	struct ApplicationEvent
@@ -20,8 +17,8 @@ namespace lime
 		double deltaTime;
 		ApplicationEventType type;
 
-		static ValuePointer *callback;
-		static ValuePointer *eventObject;
+		static AutoGCRoot *callback;
+		static AutoGCRoot *eventObject;
 
 		ApplicationEvent();
 

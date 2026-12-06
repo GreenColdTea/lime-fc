@@ -2,10 +2,10 @@
 
 #include <app/Application.h>
 #include <graphics/ImageBuffer.h>
-#include <hx/CFFIPrime.h>
 #include <math/Rectangle.h>
 #include <SDL3/SDL.h>
 #include <stdint.h>
+#include <system/CFFI.h>
 #include <system/DisplayMode.h>
 #include <ui/Cursor.h>
 
@@ -49,6 +49,7 @@ namespace lime
 		Window(Application *application, int width, int height, int flags, const char *title);
 		~Window();
 
+		bool CreateRenderer();
 		int Alert(int type, const char *message, const char *title, const char **buttons, int count);
 		bool SetVSyncMode(int mode);
 		void Close();

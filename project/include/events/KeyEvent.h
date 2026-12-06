@@ -1,18 +1,15 @@
 #pragma once
 
-#include <hx/CFFIPrime.h>
 #include <stdint.h>
-#include <system/ValuePointer.h>
+#include <system/CFFI.h>
 
 namespace lime
 {
 
 	enum KeyEventType
 	{
-
 		KEY_DOWN,
 		KEY_UP
-
 	};
 
 	struct KeyEvent
@@ -23,8 +20,8 @@ namespace lime
 		int windowID;
 		double timestamp;
 
-		static ValuePointer *callback;
-		static ValuePointer *eventObject;
+		static AutoGCRoot *callback;
+		static AutoGCRoot *eventObject;
 
 		KeyEvent();
 

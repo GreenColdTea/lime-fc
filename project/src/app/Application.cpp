@@ -17,6 +17,16 @@
 #include <ui/Gamepad.h>
 #include <ui/Gesture.h>
 #include <ui/Joystick.h>
+
+#ifdef LIME_BGFX
+#include <bindings/bgfx/BGFXBindings.h>
+#endif
+
+#ifdef HX_MACOS
+#include <unistd.h>
+#endif
+
+#include <cmath>
 #include <vector>
 
 namespace lime
@@ -31,6 +41,10 @@ namespace lime
 	};
 
 	Application *Application::currentApplication = 0;
+
+#ifdef IPHONE
+	Window *Application::currentWindow = 0;
+#endif
 
 	FrameTime frameTime;
 	bool active = false;
@@ -58,6 +72,8 @@ namespace lime
 		SDL_SetHint(SDL_HINT_MAC_SCROLL_MOMENTUM, "1");
 
 		SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_MENU_VISIBILITY, "1");
+
+		SDL_SetHint(SDL_HINT_VIDEO_METAL_AUTO_RESIZE_DRAWABLE, "0");
 #endif
 
 		Uint32 initFlags = SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK | SDL_INIT_SENSOR;
@@ -318,6 +334,18 @@ namespace lime
 
 				ProcessWindowEvent(event);
 				break;
+
+#if defined(LIME_BGFX) && defined(HX_MACOS)
+			case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+			case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+
+				if (BGFXBindings::defaultWindow && event->window.windowID == SDL_GetWindowID(BGFXBindings::defaultWindow))
+				{
+					BGFXBindings::SetMetalLayerComposited(event->type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN);
+				}
+
+				break;
+#endif
 
 			case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
 
@@ -769,6 +797,9 @@ namespace lime
 				case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
 				case SDL_EVENT_WINDOW_RESIZED:
 					windowEvent.type = (event->type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED) ? WINDOW_SCALE_CHANGED : WINDOW_RESIZE;
+#ifdef LIME_BGFX
+					BGFXBindings::ResetWindow(0, 0);
+#endif
 #ifndef IPHONE
 					SDL_GetWindowSize(SDL_GetWindowFromID(event->window.windowID), &windowEvent.width, &windowEvent.height);
 #else
@@ -804,13 +835,28 @@ namespace lime
 #endif
 
 #ifdef IPHONE
-		SDL_SetiOSAnimationCallback(window->sdlWindow, 1, HandleAppAnimationCallback, NULL);
+		float frameRate = frameTime.target > 0 ? (float)(1e9 / (double)frameTime.target) : 0.0f;
+
+		SDL_SetiOSAnimationCallback(window->sdlWindow, frameRate, HandleAppAnimationCallback, NULL);
+
+		currentWindow = window;
+#endif
+
+#ifdef LIME_BGFX
+		BGFXBindings::defaultWindow = window->sdlWindow;
 #endif
 	}
 
 	void Application::SetFrameRate(double frameRate)
 	{
 		frameTime.target = frameRate < 1 ? 0 : (Uint64)std::llround(1e9 / frameRate);
+
+#ifdef IPHONE
+		if (currentWindow)
+		{
+			SDL_SetiOSAnimationFrameRate(currentWindow->sdlWindow, frameRate < 1 ? 0.0f : (float)frameRate);
+		}
+#endif
 	}
 
 	void Application::RenderFrame()
@@ -832,6 +878,7 @@ namespace lime
 		frameTime.frame = frameTime.current - frameTime.previous;
 		frameTime.previous = frameTime.current;
 
+#ifndef IPHONE
 		// If the frame was faster than the target frame time, delay to cap FPS
 		if (frameTime.frame < frameTime.target)
 		{
@@ -843,6 +890,7 @@ namespace lime
 			frameTime.frame += frameTime.current - frameTime.previous;
 			frameTime.previous = frameTime.current;
 		}
+#endif
 	}
 
 	bool Application::Update()
@@ -898,6 +946,9 @@ namespace lime
 
 			case SDL_EVENT_DID_ENTER_FOREGROUND:
 			{
+#ifdef LIME_BGFX
+				BGFXBindings::ResetWindow(0, 0);
+#endif
 				WindowEvent windowEvent;
 				windowEvent.type = WINDOW_ACTIVATE;
 				WindowEvent::Dispatch(&windowEvent);
@@ -933,6 +984,10 @@ namespace lime
 			{
 				WindowEvent windowResizeEvent;
 				windowResizeEvent.type = WINDOW_RESIZE;
+#ifdef LIME_BGFX
+				BGFXBindings::ResetWindow(0, 0);
+#endif
+
 #ifndef IPHONE
 				SDL_GetWindowSize(SDL_GetWindowFromID(event->window.windowID), &windowResizeEvent.width, &windowResizeEvent.height);
 #else

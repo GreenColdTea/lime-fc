@@ -6,11 +6,13 @@ import haxe.io.Bytes;
 import lime.app.Future;
 import lime.utils.ArrayBufferView;
 import lime.utils.Log;
-
 #if lime_howlerjs
-import haxe.crypto.Base64;
-
 import lime.media.howlerjs.Howl;
+
+#if (js && html5)
+import js.html.Blob;
+import js.html.URL;
+#end
 #elseif lime_miniaudio
 import lime.media.miniaudio.MAAudioBuffer;
 import lime.media.miniaudio.MAAudioRingBuffer;
@@ -18,8 +20,6 @@ import lime.media.miniaudio.MADataFormat;
 import lime.media.miniaudio.MADecoder;
 import lime.media.miniaudio.MADecoderConfig;
 import lime.media.miniaudio.MAFormat;
-import lime.system.ThreadPool;
-import lime.system.WorkOutput;
 
 #if cpp
 import cpp.Pointer;
@@ -83,8 +83,11 @@ class AudioBuffer
 	#if lime_howlerjs
 	@:noCompletion private var __srcHowl:Howl;
 	@:noCompletion private var __srcHowlerDefaultSprite:String;
+	#if (js && html5)
+	@:noCompletion private var __srcObjectURL:String;
+	#end
 	#elseif lime_miniaudio
-	@:noCompletion private static var __localThreadPool:ThreadPool;
+	@:noCompletion private var __audioSources:Array<AudioSource>;
 
 	@:noCompletion private var __srcMADecoder:MADecoder;
 	@:noCompletion private var __srcMAAudioBuffer:MAAudioBuffer;
@@ -95,7 +98,12 @@ class AudioBuffer
 	/**
 		Creates a new, empty `AudioBuffer` instance.
 	**/
-	public function new() {}
+	public function new()
+	{
+		#if lime_miniaudio
+		__audioSources = [];
+		#end
+	}
 
 	/**
 		Returns whether this `AudioBuffer` is valid or not.
@@ -126,6 +134,11 @@ class AudioBuffer
 			__srcHowl.unload();
 		}
 		#elseif (lime_cffi && lime_miniaudio && !macro)
+		for (source in __audioSources.copy())
+		{
+			source.dispose();
+		}
+
 		if (__srcMADecoder != null)
 		{
 			__srcMADecoder.uninit();
@@ -153,7 +166,7 @@ class AudioBuffer
 		Creates an `AudioBuffer` from a `Bytes` object.
 
 		@param bytes The `Bytes` object containing the audio data.
-		@param stream Whether to use streaming instead of directly decoding all the audio data.
+		@param stream Whether to use memory streaming instead of directly decoding all the audio data.
 		@return An `AudioBuffer` instance with the decoded audio data.
 	**/
 	public static function fromBytes(bytes:Bytes, ?stream:Bool = false):AudioBuffer
@@ -164,11 +177,13 @@ class AudioBuffer
 		}
 
 		#if (js && html5 && lime_howlerjs)
-		var audioBuffer = new AudioBuffer();
-		audioBuffer.__srcHowl = new Howl({src: ["data:" + __getCodec(bytes) + ";base64," + Base64.encode(bytes)], preload: true});
-		return audioBuffer;
+		return __createFromBytes(bytes, true);
 		#elseif (lime_cffi && lime_miniaudio && !macro)
-		return __createFromMADecoder(MADecoder.init_memory(bytes, MADecoderConfig.init(S16, 0, 0)), stream);
+		final config:MADecoderConfig = new MADecoderConfig();
+
+		config.format = stream ? F32 : S16;
+
+		return __createFromMADecoder(MADecoder.init_memory(bytes, config), stream);
 		#else
 		return null;
 		#end
@@ -178,7 +193,7 @@ class AudioBuffer
 		Creates an `AudioBuffer` from a file.
 
 		@param path The file path to the audio data.
-		@param stream Whether to use streaming instead of directly decoding all the audio data.
+		@param stream Whether to use file streaming instead of directly decoding all the audio data.
 		@return An `AudioBuffer` instance with the audio data loaded from the file.
 	**/
 	public static function fromFile(path:String, ?stream:Bool = false):AudioBuffer
@@ -193,7 +208,11 @@ class AudioBuffer
 		audioBuffer.__srcHowl = new Howl({src: [path], preload: false});
 		return audioBuffer;
 		#elseif (lime_cffi && lime_miniaudio && !macro)
-		return __createFromMADecoder(MADecoder.init_file(path, MADecoderConfig.init(S16, 0, 0)), stream);
+		final config:MADecoderConfig = new MADecoderConfig();
+
+		config.format = stream ? F32 : S16;
+
+		return __createFromMADecoder(MADecoder.init_file(path, config), stream);
 		#else
 		return null;
 		#end
@@ -215,11 +234,9 @@ class AudioBuffer
 		#if (js && html5 && lime_howlerjs)
 		var promise = new lime.app.Promise<AudioBuffer>();
 
-		var audioBuffer = new AudioBuffer();
+		var audioBuffer = __createFromBytes(bytes, false);
 
-		audioBuffer.__srcHowl = new Howl({src: ["data:" + __getCodec(bytes) + ";base64," + Base64.encode(bytes)], preload: false});
-
-		if (audioBuffer.__srcHowl != null)
+		if (audioBuffer != null && audioBuffer.__srcHowl != null)
 		{
 			audioBuffer.__srcHowl.on("load", function()
 			{
@@ -228,6 +245,7 @@ class AudioBuffer
 
 			audioBuffer.__srcHowl.on("loaderror", function(id, msg)
 			{
+				audioBuffer.dispose();
 				promise.error(msg);
 			});
 
@@ -235,23 +253,12 @@ class AudioBuffer
 		}
 		else
 		{
-			promise.error(null);
+			promise.error("Unsupported audio format");
 		}
 
 		return promise.future;
 		#elseif (lime_cffi && lime_miniaudio && !macro)
-		if (__localThreadPool == null)
-		{
-			__localThreadPool = new ThreadPool(0, 2);
-			__localThreadPool.onComplete.add(localThreadPool_onComplete);
-			__localThreadPool.onError.add(localThreadPool_onError);
-		}
-
-		var promise = new lime.app.Promise<AudioBuffer>();
-
-		__localThreadPool.run(localThreadPool_doWork, {promise: promise, bytes: bytes});
-
-		return promise.future;
+		return Future.ofWork(fromBytes.bind(bytes, false));
 		#else
 		return Future.withValue(null);
 		#end
@@ -284,6 +291,7 @@ class AudioBuffer
 
 			audioBuffer.__srcHowl.on("loaderror", function(id, msg)
 			{
+				audioBuffer.dispose();
 				promise.error(msg);
 			});
 
@@ -296,22 +304,33 @@ class AudioBuffer
 
 		return promise.future;
 		#elseif (lime_cffi && lime_miniaudio && !macro)
-		if (__localThreadPool == null)
-		{
-			__localThreadPool = new ThreadPool(0, 2);
-			__localThreadPool.onComplete.add(localThreadPool_onComplete);
-			__localThreadPool.onError.add(localThreadPool_onError);
-		}
-
-		var promise = new lime.app.Promise<AudioBuffer>();
-
-		__localThreadPool.run(localThreadPool_doWork, {promise: promise, path: path});
-
-		return promise.future;
+		return Future.ofWork(fromFile.bind(path, false));
 		#else
 		return Future.withValue(null);
 		#end
 	}
+
+	#if (js && html5 && lime_howlerjs)
+	@:noCompletion private static function __createFromBytes(bytes:Bytes, preload:Bool):AudioBuffer
+	{
+		var codec = __getCodec(bytes);
+
+		if (codec == null)
+		{
+			return null;
+		}
+
+		var audioBuffer = new AudioBuffer();
+		audioBuffer.__srcObjectURL = URL.createObjectURL(new Blob([bytes.getData()], {type: codec}));
+		audioBuffer.__srcHowl = new Howl({
+			src: [audioBuffer.__srcObjectURL],
+			format: [codec.substr("audio/".length)],
+			preload: preload
+		});
+
+		return audioBuffer;
+	}
+	#end
 
 	@:noCompletion private static function __getCodec(bytes:Bytes):String
 	{
@@ -427,50 +446,6 @@ class AudioBuffer
 		}
 
 		return null;
-	}
-
-	@:noCompletion private static function localThreadPool_doWork(state:Dynamic, output:WorkOutput):Void
-	{
-		var decoder:MADecoder = null;
-
-		if (state.path != null)
-		{
-			decoder = MADecoder.init_file(state.path, MADecoderConfig.init(S16, 0, 0));
-		}
-		else if (state.bytes != null)
-		{
-			decoder = MADecoder.init_memory(state.bytes, MADecoderConfig.init(S16, 0, 0));
-		}
-
-		if (decoder != null)
-		{
-			var audioBuffer:AudioBuffer = __createFromMADecoder(decoder);
-
-			if (audioBuffer != null)
-			{
-				output.sendComplete({
-					state: state,
-					audioBuffer: audioBuffer
-				});
-
-				return;
-			}
-		}
-
-		output.sendError({
-			state: state,
-			message: "Cannot load file: " + state.path
-		});
-	}
-
-	@:noCompletion private static function localThreadPool_onComplete(data:Dynamic):Void
-	{
-		data.state.promise.complete(data.audioBuffer);
-	}
-
-	@:noCompletion private static function localThreadPool_onError(data:Dynamic):Void
-	{
-		data.state.promise.error(data.message);
 	}
 	#end
 

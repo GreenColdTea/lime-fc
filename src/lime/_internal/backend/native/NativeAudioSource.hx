@@ -4,25 +4,24 @@ package lime._internal.backend.native;
 import cpp.Pointer;
 #end
 
-import haxe.Int64;
-import haxe.MainLoop;
-
+import lime.media.AudioFilter;
 import lime.media.AudioManager;
 import lime.media.AudioSource;
 import lime.media.miniaudio.MAAudioBuffer;
 import lime.media.miniaudio.MAAudioBufferConfig;
 import lime.media.miniaudio.MAAudioRingBuffer;
+import lime.media.miniaudio.MANode;
 import lime.media.miniaudio.MASound;
 import lime.media.miniaudio.MASoundConfig;
 
 @:access(lime.media.AudioBuffer)
 class NativeAudioSource
 {
+	private var filters:Array<AudioFilter> = [];
 	private var preRingBuffers:Array<MAAudioRingBuffer> = [];
 	private var postRingBuffers:Array<MAAudioRingBuffer> = [];
 	private var buffer:MAAudioBuffer;
 	private var handle:MASound;
-	private var loops:Int = 0;
 	private var parent:AudioSource;
 
 	public function new(parent:AudioSource):Void
@@ -37,7 +36,21 @@ class NativeAudioSource
 			handle.stop();
 			handle.uninit();
 			handle = null;
+
+			parent.buffer.__audioSources.remove(parent);
 		}
+
+		for (filter in filters)
+		{
+			final outputNode:MANode = filter.outputNode;
+
+			if (outputNode != null)
+			{
+				outputNode.detach_output_bus(0);
+			}
+		}
+
+		filters = [];
 
 		if (buffer != null)
 		{
@@ -61,8 +74,6 @@ class NativeAudioSource
 				config.flags = MASound.FLAG_NO_SPATIALIZATION;
 				config.pDataSource = parent.buffer.__srcMADecoder;
 				config.pNotifications.onAtEnd = sound_atEnd;
-				config.pNotifications.onPreProcess = sound_onPreProcess;
-				config.pNotifications.onProcess = sound_onProcess;
 
 				handle = MASound.init(AudioManager.engine, config);
 			}
@@ -73,8 +84,6 @@ class NativeAudioSource
 				config.flags = MASound.FLAG_NO_SPATIALIZATION;
 				config.pDataSource = parent.buffer.__srcMAAudioBuffer;
 				config.pNotifications.onAtEnd = sound_atEnd;
-				config.pNotifications.onPreProcess = sound_onPreProcess;
-				config.pNotifications.onProcess = sound_onProcess;
 
 				handle = MASound.init(AudioManager.engine, config);
 			}
@@ -85,8 +94,6 @@ class NativeAudioSource
 				config.flags = MASound.FLAG_NO_SPATIALIZATION;
 				config.pDataSource = parent.buffer.__srcMAAudioRingBuffer;
 				config.pNotifications.onAtEnd = sound_atEnd;
-				config.pNotifications.onPreProcess = sound_onPreProcess;
-				config.pNotifications.onProcess = sound_onProcess;
 
 				handle = MASound.init(AudioManager.engine, config);
 			}
@@ -103,10 +110,28 @@ class NativeAudioSource
 				config.flags = MASound.FLAG_NO_SPATIALIZATION;
 				config.pDataSource = buffer;
 				config.pNotifications.onAtEnd = sound_atEnd;
-				config.pNotifications.onPreProcess = sound_onPreProcess;
-				config.pNotifications.onProcess = sound_onProcess;
 
 				handle = MASound.init(AudioManager.engine, config);
+			}
+
+			if (handle != null)
+			{
+				for (ringBuffer in preRingBuffers)
+				{
+					handle.add_tap(ringBuffer, false);
+				}
+
+				for (ringBuffer in postRingBuffers)
+				{
+					handle.add_tap(ringBuffer, true);
+				}
+
+				if (filters.length > 0)
+				{
+					rebuildFilterChain();
+				}
+
+				parent.buffer.__audioSources.push(parent);
 			}
 		}
 	}
@@ -137,80 +162,152 @@ class NativeAudioSource
 		}
 	}
 
-	public function addPreRingBuffer(rb:MAAudioRingBuffer):Void
+	public function addFilter(filter:AudioFilter):Bool
+	{
+		if (filter == null)
+		{
+			return false;
+		}
+
+		if (!filters.contains(filter))
+		{
+			filters.push(filter);
+
+			if (!rebuildFilterChain())
+			{
+				filters.remove(filter);
+
+				rebuildFilterChain();
+
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	public function removeFilter(filter:AudioFilter):Void
+	{
+		if (filter != null && filters.remove(filter))
+		{
+			rebuildFilterChain();
+
+			final outputNode:MANode = filter.outputNode;
+
+			if (outputNode != null)
+			{
+				outputNode.detach_output_bus(0);
+			}
+		}
+	}
+
+	public function addPreRingBuffer(rb:MAAudioRingBuffer):Bool
 	{
 		if (preRingBuffers.contains(rb))
-			return;
+			return true;
+
+		if (handle != null && !handle.add_tap(rb, false))
+			return false;
 
 		preRingBuffers.push(rb);
+
+		return true;
 	}
 
 	public function removePreRingBuffer(rb:MAAudioRingBuffer):Void
 	{
-		if (!preRingBuffers.contains(rb))
-			return;
-
-		preRingBuffers.remove(rb);
+		if (preRingBuffers.remove(rb))
+		{
+			if (handle != null)
+			{
+				handle.remove_tap(rb, false);
+			}
+		}
 	}
 
-	public function addPostRingBuffer(rb:MAAudioRingBuffer):Void
+	public function addPostRingBuffer(rb:MAAudioRingBuffer):Bool
 	{
 		if (postRingBuffers.contains(rb))
-			return;
+			return true;
+
+		if (handle != null && !handle.add_tap(rb, true))
+			return false;
 
 		postRingBuffers.push(rb);
+
+		return true;
 	}
 
 	public function removePostRingBuffer(rb:MAAudioRingBuffer):Void
 	{
-		if (!postRingBuffers.contains(rb))
-			return;
+		if (postRingBuffers.remove(rb))
+		{
+			if (handle != null)
+			{
+				handle.remove_tap(rb, true);
+			}
+		}
+	}
 
-		postRingBuffers.remove(rb);
+	private function rebuildFilterChain():Bool
+	{
+		if (handle != null)
+		{
+			final endpoint:MANode = AudioManager.engine.get_endpoint();
+
+			if (endpoint == null)
+			{
+				return false;
+			}
+
+			final active:Array<AudioFilter> = [];
+
+			for (filter in filters)
+			{
+				if (filter != null && filter.inputNode != null && filter.outputNode != null && !active.contains(filter))
+				{
+					active.push(filter);
+				}
+			}
+
+			final sources:Array<MANode> = [handle];
+			final targets:Array<MANode> = [];
+
+			for (filter in active)
+			{
+				targets.push(filter.inputNode);
+				sources.push(filter.outputNode);
+			}
+
+			targets.push(endpoint);
+
+			for (source in sources)
+			{
+				source.detach_output_bus(0);
+			}
+
+			for (i in 0...sources.length)
+			{
+				if (sources[i].attach_output_bus(0, targets[i], 0) != SUCCESS)
+				{
+					for (j in 0...i)
+					{
+						sources[j].detach_output_bus(0);
+					}
+
+					return false;
+				}
+			}
+		}
+
+		return true;
 	}
 
 	// Event Handlers
 
-	private function sound_atEnd(_):Void
+	private function sound_atEnd():Void
 	{
-		if (loops > 0)
-		{
-			loops--;
-			stop();
-			play();
-			return;
-		}
-
-		MainLoop.runInMainThread(function():Void
-		{
-			parent.onComplete.dispatch();
-		});
-	}
-
-	private function sound_onPreProcess(_, pFrames:lime.system.CFFIPointer, frameCount:Dynamic):Void
-	{
-		if (preRingBuffers != null && preRingBuffers.length > 0)
-		{
-			final frameCount:Int = Int64.toInt(Int64.make(frameCount.high, frameCount.low));
-
-			for (ringBuffer in preRingBuffers)
-			{
-				ringBuffer.write_pcm_frames(pFrames, frameCount);
-			}
-		}
-	}
-
-	private function sound_onProcess(_, pFrames:lime.system.CFFIPointer, frameCount:Dynamic):Void
-	{
-		if (postRingBuffers != null && postRingBuffers.length > 0)
-		{
-			final frameCount:Int = Int64.toInt(Int64.make(frameCount.high, frameCount.low));
-
-			for (ringBuffer in postRingBuffers)
-			{
-				ringBuffer.write_pcm_frames(pFrames, frameCount);
-			}
-		}
+		parent.onComplete.dispatch();
 	}
 
 	// Get & Set Methods
@@ -279,14 +376,19 @@ class NativeAudioSource
 		return value;
 	}
 
-	public function getLoops():Int
+	public function getLoop():Bool
 	{
-		return loops;
+		return handle != null ? handle.is_looping() : false;
 	}
 
-	public function setLoops(value:Int):Int
+	public function setLoop(value:Bool):Bool
 	{
-		return loops = value;
+		if (handle != null)
+		{
+			handle.set_looping(value);
+		}
+
+		return value;
 	}
 
 	public function getPlaying():Bool

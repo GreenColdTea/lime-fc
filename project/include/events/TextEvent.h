@@ -1,18 +1,15 @@
 #pragma once
 
-#include <hx/CFFIPrime.h>
 #include <stdint.h>
-#include <system/ValuePointer.h>
+#include <system/CFFI.h>
 
 namespace lime
 {
 
 	enum TextEventType
 	{
-
 		TEXT_INPUT,
 		TEXT_EDIT
-
 	};
 
 	struct TextEvent
@@ -24,8 +21,8 @@ namespace lime
 		TextEventType type;
 		int windowID;
 
-		static ValuePointer *callback;
-		static ValuePointer *eventObject;
+		static AutoGCRoot *callback;
+		static AutoGCRoot *eventObject;
 
 		TextEvent();
 

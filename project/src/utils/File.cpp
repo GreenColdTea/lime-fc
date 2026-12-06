@@ -59,16 +59,9 @@ namespace lime
 		{
 			ownedMemory = SDL_malloc(bytes->length);
 
-			if (ownedMemory)
-			{
-				SDL_memcpy(ownedMemory, bytes->b, bytes->length);
+			SDL_memcpy(ownedMemory, bytes->b, bytes->length);
 
-				handle = SDL_IOFromMem(ownedMemory, bytes->length);
-			}
-			else
-			{
-				handle = NULL;
-			}
+			handle = SDL_IOFromMem(ownedMemory, bytes->length);
 		}
 		else
 		{
@@ -102,7 +95,7 @@ namespace lime
 
 	size_t File::Read(void *ptr, size_t size)
 	{
-		return handle ? SDL_ReadIO(handle, ptr, size) : -1;
+		return handle ? SDL_ReadIO(handle, ptr, size) : 0;
 	}
 
 	int64_t File::Seek(int64_t offset, int whence)
@@ -137,7 +130,7 @@ namespace lime
 
 	size_t File::Write(const void *ptr, size_t size)
 	{
-		return handle ? SDL_WriteIO(handle, ptr, size) : -1;
+		return handle ? SDL_WriteIO(handle, ptr, size) : 0;
 	}
 
 } // namespace lime

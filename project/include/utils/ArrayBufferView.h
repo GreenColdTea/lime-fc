@@ -1,6 +1,6 @@
 #pragma once
 
-#include <hx/CFFIPrime.h>
+#include <system/CFFI.h>
 #include <utils/Bytes.h>
 
 namespace lime
@@ -8,20 +8,15 @@ namespace lime
 
 	struct ArrayBufferView
 	{
-		int type;
+		value object;
 		Bytes *buffer;
-		int byteOffset;
 		int byteLength;
 		int length;
-		int bytesPerElement;
 
 		ArrayBufferView(value arrayBufferView);
 		~ArrayBufferView();
 
 		void Resize(int size);
-		void Set(value bytes);
-		value Value();
-		value Value(value arrayBufferView);
 	};
 
 } // namespace lime

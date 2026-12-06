@@ -1,20 +1,17 @@
 #pragma once
 
-#include <hx/CFFIPrime.h>
-#include <system/ValuePointer.h>
+#include <system/CFFI.h>
 
 namespace lime
 {
 
 	enum DropEventType
 	{
-
 		DROP_FILE,
 		DROP_TEXT,
 		DROP_BEGIN,
 		DROP_COMPLETE,
 		DROP_POSITION
-
 	};
 
 	struct DropEvent
@@ -26,8 +23,8 @@ namespace lime
 		double y;
 		DropEventType type;
 
-		static ValuePointer *callback;
-		static ValuePointer *eventObject;
+		static AutoGCRoot *callback;
+		static AutoGCRoot *eventObject;
 
 		DropEvent();
 

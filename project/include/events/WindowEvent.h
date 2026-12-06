@@ -1,15 +1,13 @@
 #pragma once
 
-#include <hx/CFFIPrime.h>
 #include <stdint.h>
-#include <system/ValuePointer.h>
+#include <system/CFFI.h>
 
 namespace lime
 {
 
 	enum WindowEventType
 	{
-
 		WINDOW_ACTIVATE,
 		WINDOW_CLOSE,
 		WINDOW_DEACTIVATE,
@@ -26,7 +24,6 @@ namespace lime
 		WINDOW_SHOW,
 		WINDOW_HIDE,
 		WINDOW_SCALE_CHANGED
-
 	};
 
 	struct WindowEvent
@@ -38,8 +35,8 @@ namespace lime
 		int x;
 		int y;
 
-		static ValuePointer *callback;
-		static ValuePointer *eventObject;
+		static AutoGCRoot *callback;
+		static AutoGCRoot *eventObject;
 
 		WindowEvent();
 

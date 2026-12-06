@@ -9,7 +9,14 @@ import lime._internal.format.GZip;
 import lime._internal.format.LZMA;
 import lime._internal.format.Zlib;
 import lime.app.Future;
-import lime.net.HTTPRequest;
+
+#if (js && html5)
+import js.html.ProgressEvent;
+import js.html.XMLHttpRequest;
+import js.html.XMLHttpRequestResponseType;
+
+import lime.app.Promise;
+#end
 
 @:access(haxe.io.Bytes)
 @:access(lime._internal.backend.native.NativeCFFI)
@@ -92,10 +99,13 @@ abstract Bytes(HaxeBytes) from HaxeBytes to HaxeBytes
 	{
 		#if (sys && lime_cffi && !macro)
 		var bytes = Bytes.alloc(0);
-		NativeCFFI.lime_bytes_read_file(path, bytes);
-		if (bytes.length > 0)
+
+		if (NativeCFFI.lime_bytes_read_file(path, bytes) > 0)
+		{
 			return bytes;
+		}
 		#end
+
 		return null;
 	}
 
@@ -108,13 +118,52 @@ abstract Bytes(HaxeBytes) from HaxeBytes to HaxeBytes
 
 	public static function loadFromBytes(bytes:haxe.io.Bytes):Future<Bytes>
 	{
+		#if (js && html5)
 		return Future.withValue(fromBytes(bytes));
+		#else
+		return Future.ofWork(fromBytes.bind(bytes));
+		#end
 	}
 
 	public static function loadFromFile(path:String):Future<Bytes>
 	{
-		var request = new HTTPRequest<Bytes>();
-		return request.load(path);
+		#if (js && html5)
+		var promise:Promise<Bytes> = new Promise<Bytes>();
+
+		var xhr:XMLHttpRequest = new XMLHttpRequest();
+
+		xhr.open("GET", path, true);
+
+		xhr.responseType = XMLHttpRequestResponseType.ARRAYBUFFER;
+
+		xhr.onprogress = function(e:ProgressEvent):Void
+		{
+			promise.progress(Std.int(e.loaded), Std.int(e.total));
+		}
+
+		xhr.onload = function(_):Void
+		{
+			if (xhr.status >= 200 && xhr.status < 400)
+			{
+				promise.complete(Bytes.ofData(xhr.response));
+			}
+			else
+			{
+				promise.error(xhr.status);
+			}
+		}
+
+		xhr.onerror = function(_):Void
+		{
+			promise.error(xhr.status);
+		}
+
+		xhr.send();
+
+		return promise.future;
+		#else
+		return Future.ofWork(fromFile.bind(path));
+		#end
 	}
 
 	public static function ofData(b:BytesData):Bytes
@@ -128,12 +177,4 @@ abstract Bytes(HaxeBytes) from HaxeBytes to HaxeBytes
 		var bytes = HaxeBytes.ofString(s);
 		return new Bytes(bytes.length, bytes.getData());
 	}
-
-	#if (lime_cffi && !macro)
-	public static function __fromNativePointer(data:Dynamic, length:Int):Bytes
-	{
-		var bytes = Bytes.alloc(0);
-		return NativeCFFI.lime_bytes_from_data_pointer(data, length, bytes);
-	}
-	#end
 }

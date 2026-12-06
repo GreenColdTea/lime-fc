@@ -1,3 +1,4 @@
+#include <SDL3/SDL.h>
 #include <system/CFFIPointer.h>
 #include <utils/Bytes.h>
 #include <utils/File.h>
@@ -19,39 +20,14 @@
 #include <extras/decoders/libopus/miniaudio_libopus.c>
 #include <extras/decoders/libvorbis/miniaudio_libvorbis.c>
 
+// Bridge and Reverb nodes
+#include <extras/nodes/bridge/miniaudio_bridge_node.c>
+#include <extras/nodes/reverb/miniaudio_reverb_node.c>
+
 namespace lime
 {
 
-	value alloc_Int64(int64_t val)
-	{
-		int32_t high = (val >> 32);
-		int32_t low = val;
-
-		value int64Value = alloc_empty_object();
-		alloc_field(int64Value, val_id("high"), alloc_int(high));
-		alloc_field(int64Value, val_id("low"), alloc_int(low));
-		return int64Value;
-	}
-
-	int64_t val_Int64(value inValue)
-	{
-		if (val_is_null(inValue))
-		{
-			return 0;
-		}
-
-		value lowVal = val_field(inValue, val_id("low"));
-		value highVal = val_field(inValue, val_id("high"));
-
-		if (val_is_null(lowVal) || val_is_null(highVal))
-		{
-			return 0;
-		}
-
-		return (((int64_t)val_int(highVal)) << 32) | (uint32_t)val_int(lowVal);
-	}
-
-	value alloc_Vec3(ma_vec3f val)
+	value alloc_ma_vec3f(ma_vec3f val)
 	{
 		value result = alloc_array(3);
 		val_array_set_i(result, 0, alloc_float(val.x));
@@ -60,19 +36,123 @@ namespace lime
 		return result;
 	}
 
+	struct ma_gc_root_state
+	{
+		AutoGCRoot *root;
+		SDL_AtomicInt refCount;
+	};
+
+	static void ma_gc_root_state_release(ma_gc_root_state *state)
+	{
+		if (SDL_AddAtomicInt(&state->refCount, -1) == 1)
+		{
+			delete state;
+		}
+	}
+
+	static void ma_gc_root_state_detach(ma_gc_root_state *state)
+	{
+		if (state)
+		{
+			delete state->root;
+
+			state->root = nullptr;
+
+			ma_gc_root_state_release(state);
+		}
+	}
+
+	struct ma_log_job
+	{
+		ma_gc_root_state *state;
+		int level;
+		char *message;
+	};
+
+	static void ma_log_job_free(ma_log_job *job)
+	{
+		SDL_free(job->message);
+		SDL_free(job);
+	}
+
+	static void ma_log_job_run(void *data)
+	{
+		ma_log_job *job = (ma_log_job *)data;
+
+		if (job->state->root)
+		{
+			value callback = job->state->root->get();
+
+			if (callback != NULL && !val_is_null(callback))
+			{
+				val_call2(callback, alloc_int(job->level), alloc_string(job->message));
+			}
+		}
+
+		ma_gc_root_state_release(job->state);
+
+		ma_log_job_free(job);
+	}
+
 	void lime_ma_log_callback_proc(void *pUserData, ma_uint32 level, const char *pMessage)
 	{
-		AutoGCRoot *root = (AutoGCRoot *)pUserData;
+		ma_gc_root_state *state = (ma_gc_root_state *)pUserData;
 
-		if (root)
+		value callback = (state && state->root) ? state->root->get() : NULL;
+
+		if (!callback || val_is_null(callback))
 		{
-			int base = 0;
+			return;
+		}
 
-			gc_set_top_of_stack(&base, true);
+		ma_log_job *job = (ma_log_job *)SDL_malloc(sizeof(ma_log_job));
 
-			val_call2(root->get(), alloc_int(level), alloc_string(pMessage));
+		if (!job)
+		{
+			return;
+		}
 
-			gc_set_top_of_stack(0, true);
+		SDL_AddAtomicInt(&state->refCount, 1);
+
+		job->state = state;
+		job->level = (int)level;
+		job->message = SDL_strdup(pMessage ? pMessage : "");
+
+		if (!SDL_RunOnMainThread(ma_log_job_run, job, false))
+		{
+			ma_gc_root_state_release(job->state);
+
+			ma_log_job_free(job);
+		}
+	}
+
+	static void ma_log_uninit_and_detach(ma_log *log)
+	{
+		ma_gc_root_state *states[MA_MAX_LOG_CALLBACKS];
+
+		ma_uint32 count = 0;
+
+#ifndef MA_NO_THREADING
+		ma_mutex_lock(&log->lock);
+#endif
+
+		for (ma_uint32 i = 0; i < log->callbackCount; ++i)
+		{
+			if (log->callbacks[i].onLog == lime_ma_log_callback_proc)
+			{
+				states[count++] = (ma_gc_root_state *)log->callbacks[i].pUserData;
+			}
+		}
+
+#ifndef MA_NO_THREADING
+		ma_mutex_unlock(&log->lock);
+#endif
+
+		ma_log_uninit(log);
+
+		for (ma_uint32 i = 0; i < count; ++i)
+		{
+			ma_gc_root_state_detach(states[i]);
 		}
 	}
 
@@ -82,7 +162,7 @@ namespace lime
 
 		if (log)
 		{
-			ma_log_uninit(log);
+			ma_log_uninit_and_detach(log);
 
 			delete log;
 		}
@@ -108,7 +188,7 @@ namespace lime
 
 		if (log)
 		{
-			ma_log_uninit(log);
+			ma_log_uninit_and_detach(log);
 
 			free_abstract(pLog);
 
@@ -125,13 +205,17 @@ namespace lime
 			return MA_INVALID_ARGS;
 		}
 
-		AutoGCRoot *root = new AutoGCRoot(onLog);
+		ma_gc_root_state *state = new ma_gc_root_state();
 
-		ma_result result = ma_log_register_callback(log, ma_log_callback_init(lime_ma_log_callback_proc, root));
+		SDL_SetAtomicInt(&state->refCount, 1);
+
+		state->root = new AutoGCRoot(onLog);
+
+		ma_result result = ma_log_register_callback(log, ma_log_callback_init(lime_ma_log_callback_proc, state));
 
 		if (result != MA_SUCCESS)
 		{
-			delete root;
+			ma_gc_root_state_detach(state);
 		}
 
 		return result;
@@ -154,9 +238,9 @@ namespace lime
 
 		for (ma_uint32 i = 0; i < log->callbackCount; ++i)
 		{
-			AutoGCRoot *root = (AutoGCRoot *)log->callbacks[i].pUserData;
+			ma_gc_root_state *state = (ma_gc_root_state *)log->callbacks[i].pUserData;
 
-			if (root && root->get() == onLog)
+			if (state && state->root && state->root->get() == onLog)
 			{
 				callback = log->callbacks[i];
 				break;
@@ -171,12 +255,7 @@ namespace lime
 
 		if (result == MA_SUCCESS)
 		{
-			AutoGCRoot *root = (AutoGCRoot *)callback.pUserData;
-
-			if (root)
-			{
-				delete root;
-			}
+			ma_gc_root_state_detach((ma_gc_root_state *)callback.pUserData);
 		}
 
 		return result;
@@ -198,7 +277,7 @@ namespace lime
 				(*pBytesRead) = bytesRead;
 			}
 
-			return MA_SUCCESS;
+			return (bytesRead == 0 && bytesToRead > 0) ? MA_AT_END : MA_SUCCESS;
 		}
 
 		return MA_ERROR;
@@ -385,14 +464,14 @@ namespace lime
 	{
 		ma_uint64 framesRead = 0;
 
-		ma_decoder_read_pcm_frames((ma_decoder *)val_data(pDecoder), (void *)val_data(pFrames), (ma_uint64)val_Int64(frameCount), &framesRead);
+		ma_decoder_read_pcm_frames((ma_decoder *)val_data(pDecoder), (void *)val_data(pFrames), (ma_uint64)val_int64(frameCount), &framesRead);
 
-		return alloc_Int64(framesRead);
+		return alloc_int64(framesRead);
 	}
 
 	int lime_ma_decoder_seek_to_pcm_frame(value pDecoder, value frameIndex)
 	{
-		return ma_decoder_seek_to_pcm_frame((ma_decoder *)val_data(pDecoder), (ma_uint64)val_Int64(frameIndex));
+		return ma_decoder_seek_to_pcm_frame((ma_decoder *)val_data(pDecoder), (ma_uint64)val_int64(frameIndex));
 	}
 
 	value lime_ma_decoder_get_data_format(value pDecoder)
@@ -431,7 +510,7 @@ namespace lime
 
 		ma_decoder_get_cursor_in_pcm_frames((ma_decoder *)val_data(pDecoder), &cursor);
 
-		return alloc_Int64(cursor);
+		return alloc_int64(cursor);
 	}
 
 	value lime_ma_decoder_get_length_in_pcm_frames(value pDecoder)
@@ -440,7 +519,7 @@ namespace lime
 
 		ma_decoder_get_length_in_pcm_frames((ma_decoder *)val_data(pDecoder), &length);
 
-		return alloc_Int64(length);
+		return alloc_int64(length);
 	}
 
 	value lime_ma_decoder_get_available_frames(value pDecoder)
@@ -449,7 +528,7 @@ namespace lime
 
 		ma_decoder_get_available_frames((ma_decoder *)val_data(pDecoder), &availableFrames);
 
-		return alloc_Int64(availableFrames);
+		return alloc_int64(availableFrames);
 	}
 
 	void gc_ma_audio_buffer(value handle)
@@ -473,7 +552,7 @@ namespace lime
 		bufferConfig.format = (ma_format)val_int(val_field(pConfig, val_id("format")));
 		bufferConfig.channels = val_int(val_field(pConfig, val_id("channels")));
 		bufferConfig.sampleRate = val_int(val_field(pConfig, val_id("sampleRate")));
-		bufferConfig.sizeInFrames = (ma_uint64)val_Int64(val_field(pConfig, val_id("sizeInFrames")));
+		bufferConfig.sizeInFrames = (ma_uint64)val_int64(val_field(pConfig, val_id("sizeInFrames")));
 		bufferConfig.pData = (void *)val_data(val_field(pConfig, val_id("pData")));
 
 		ma_audio_buffer *buffer = new ma_audio_buffer();
@@ -497,7 +576,7 @@ namespace lime
 		bufferConfig.format = (ma_format)val_int(val_field(pConfig, val_id("format")));
 		bufferConfig.channels = val_int(val_field(pConfig, val_id("channels")));
 		bufferConfig.sampleRate = val_int(val_field(pConfig, val_id("sampleRate")));
-		bufferConfig.sizeInFrames = (ma_uint64)val_Int64(val_field(pConfig, val_id("sizeInFrames")));
+		bufferConfig.sizeInFrames = (ma_uint64)val_int64(val_field(pConfig, val_id("sizeInFrames")));
 		bufferConfig.pData = (void *)val_data(val_field(pConfig, val_id("pData")));
 
 		ma_audio_buffer *buffer = new ma_audio_buffer();
@@ -530,28 +609,28 @@ namespace lime
 	{
 		ma_uint64 framesRead = 0;
 
-		ma_audio_buffer_read_pcm_frames((ma_audio_buffer *)val_data(pAudioBuffer), (void *)val_data(pFrames), (ma_uint64)val_Int64(frameCount), &framesRead);
+		ma_audio_buffer_read_pcm_frames((ma_audio_buffer *)val_data(pAudioBuffer), (void *)val_data(pFrames), (ma_uint64)val_int64(frameCount), &framesRead);
 
-		return alloc_Int64(framesRead);
+		return alloc_int64(framesRead);
 	}
 
 	int lime_ma_audio_buffer_seek_to_pcm_frame(value pAudioBuffer, value frameIndex)
 	{
-		return ma_audio_buffer_seek_to_pcm_frame((ma_audio_buffer *)val_data(pAudioBuffer), (ma_uint64)val_Int64(frameIndex));
+		return ma_audio_buffer_seek_to_pcm_frame((ma_audio_buffer *)val_data(pAudioBuffer), (ma_uint64)val_int64(frameIndex));
 	}
 
 	value lime_ma_audio_buffer_map(value pAudioBuffer, value ppFramesOut, value frameCount)
 	{
-		ma_uint64 pFrameCount = (ma_uint64)val_Int64(frameCount);
+		ma_uint64 pFrameCount = (ma_uint64)val_int64(frameCount);
 
 		ma_audio_buffer_map((ma_audio_buffer *)val_data(pAudioBuffer), (void **)val_data(ppFramesOut), &pFrameCount);
 
-		return alloc_Int64(pFrameCount);
+		return alloc_int64(pFrameCount);
 	}
 
 	int lime_ma_audio_buffer_unmap(value pAudioBuffer, value frameCount)
 	{
-		return ma_audio_buffer_unmap((ma_audio_buffer *)val_data(pAudioBuffer), (ma_uint64)val_Int64(frameCount));
+		return ma_audio_buffer_unmap((ma_audio_buffer *)val_data(pAudioBuffer), (ma_uint64)val_int64(frameCount));
 	}
 
 	bool lime_ma_audio_buffer_at_end(value pAudioBuffer)
@@ -565,7 +644,7 @@ namespace lime
 
 		ma_audio_buffer_get_cursor_in_pcm_frames((ma_audio_buffer *)val_data(pAudioBuffer), &cursor);
 
-		return alloc_Int64(cursor);
+		return alloc_int64(cursor);
 	}
 
 	value lime_ma_audio_buffer_get_length_in_pcm_frames(value pAudioBuffer)
@@ -574,7 +653,7 @@ namespace lime
 
 		ma_audio_buffer_get_length_in_pcm_frames((ma_audio_buffer *)val_data(pAudioBuffer), &length);
 
-		return alloc_Int64(length);
+		return alloc_int64(length);
 	}
 
 	value lime_ma_audio_buffer_get_available_frames(value pAudioBuffer)
@@ -583,7 +662,7 @@ namespace lime
 
 		ma_audio_buffer_get_available_frames((ma_audio_buffer *)val_data(pAudioBuffer), &availableFrames);
 
-		return alloc_Int64(availableFrames);
+		return alloc_int64(availableFrames);
 	}
 
 	void gc_ma_audio_ring_buffer(value handle)
@@ -1299,6 +1378,177 @@ namespace lime
 		return ma_delay_node_get_decay((ma_delay_node *)val_data(pDelayNode));
 	}
 
+	void gc_ma_bridge_node(value handle)
+	{
+		ma_bridge_node *bridgeNode = (ma_bridge_node *)val_data(handle);
+
+		if (bridgeNode)
+		{
+			ma_bridge_node_uninit(bridgeNode, NULL);
+
+			delete bridgeNode;
+		}
+	}
+
+	value lime_ma_bridge_node_init(value pNodeGraph, value pConfig)
+	{
+		ma_bridge_node_config bridgeNodeConfig;
+
+		bridgeNodeConfig.nodeConfig = ma_node_config_init();
+		bridgeNodeConfig.channels = val_int(val_field(pConfig, val_id("channels")));
+		bridgeNodeConfig.sampleRate = val_int(val_field(pConfig, val_id("sampleRate")));
+		bridgeNodeConfig.sizeInFrames = val_int(val_field(pConfig, val_id("sizeInFrames")));
+		bridgeNodeConfig.prefillFrames = val_int(val_field(pConfig, val_id("prefillFrames")));
+		bridgeNodeConfig.bypassOnUnderrun = val_bool(val_field(pConfig, val_id("bypassOnUnderrun")));
+
+		ma_bridge_node *bridgeNode = new ma_bridge_node();
+
+		if (ma_bridge_node_init((ma_node_graph *)val_data(pNodeGraph), &bridgeNodeConfig, NULL, bridgeNode) != MA_SUCCESS)
+		{
+			delete bridgeNode;
+
+			return alloc_null();
+		}
+
+		return CFFIPointer(bridgeNode, gc_ma_bridge_node);
+	}
+
+	void lime_ma_bridge_node_uninit(value pBridgeNode)
+	{
+		ma_bridge_node *bridgeNode = (ma_bridge_node *)val_data(pBridgeNode);
+
+		if (bridgeNode)
+		{
+			ma_bridge_node_uninit(bridgeNode, NULL);
+
+			free_abstract(pBridgeNode);
+
+			delete bridgeNode;
+		}
+	}
+
+	value lime_ma_bridge_node_get_input_ring_buffer(value pBridgeNode)
+	{
+		return CFFIPointer(ma_bridge_node_get_input_ring_buffer((ma_bridge_node *)val_data(pBridgeNode)), NULL);
+	}
+
+	value lime_ma_bridge_node_get_output_ring_buffer(value pBridgeNode)
+	{
+		return CFFIPointer(ma_bridge_node_get_output_ring_buffer((ma_bridge_node *)val_data(pBridgeNode)), NULL);
+	}
+
+	void gc_ma_reverb_node(value handle)
+	{
+		ma_reverb_node *reverbNode = (ma_reverb_node *)val_data(handle);
+
+		if (reverbNode)
+		{
+			ma_reverb_node_uninit(reverbNode, NULL);
+
+			delete reverbNode;
+		}
+	}
+
+	value lime_ma_reverb_node_init(value pNodeGraph, value pConfig)
+	{
+		ma_reverb_node_config reverbNodeConfig;
+
+		reverbNodeConfig.nodeConfig = ma_node_config_init();
+		reverbNodeConfig.channels = val_int(val_field(pConfig, val_id("channels")));
+		reverbNodeConfig.sampleRate = val_int(val_field(pConfig, val_id("sampleRate")));
+		reverbNodeConfig.roomSize = val_number(val_field(pConfig, val_id("roomSize")));
+		reverbNodeConfig.damping = val_number(val_field(pConfig, val_id("damping")));
+		reverbNodeConfig.width = val_number(val_field(pConfig, val_id("width")));
+		reverbNodeConfig.wetVolume = val_number(val_field(pConfig, val_id("wetVolume")));
+		reverbNodeConfig.dryVolume = val_number(val_field(pConfig, val_id("dryVolume")));
+		reverbNodeConfig.mode = val_number(val_field(pConfig, val_id("mode")));
+
+		ma_reverb_node *reverbNode = new ma_reverb_node();
+
+		if (ma_reverb_node_init((ma_node_graph *)val_data(pNodeGraph), &reverbNodeConfig, NULL, reverbNode) != MA_SUCCESS)
+		{
+			delete reverbNode;
+
+			return alloc_null();
+		}
+
+		return CFFIPointer(reverbNode, gc_ma_reverb_node);
+	}
+
+	void lime_ma_reverb_node_uninit(value pReverbNode)
+	{
+		ma_reverb_node *reverbNode = (ma_reverb_node *)val_data(pReverbNode);
+
+		if (reverbNode)
+		{
+			ma_reverb_node_uninit(reverbNode, NULL);
+
+			free_abstract(pReverbNode);
+
+			delete reverbNode;
+		}
+	}
+
+	void lime_ma_reverb_node_set_room_size(value pReverbNode, double value)
+	{
+		ma_reverb_node_set_room_size((ma_reverb_node *)val_data(pReverbNode), value);
+	}
+
+	double lime_ma_reverb_node_get_room_size(value pReverbNode)
+	{
+		return ma_reverb_node_get_room_size((ma_reverb_node *)val_data(pReverbNode));
+	}
+
+	void lime_ma_reverb_node_set_damping(value pReverbNode, double value)
+	{
+		ma_reverb_node_set_damping((ma_reverb_node *)val_data(pReverbNode), value);
+	}
+
+	double lime_ma_reverb_node_get_damping(value pReverbNode)
+	{
+		return ma_reverb_node_get_damping((ma_reverb_node *)val_data(pReverbNode));
+	}
+
+	void lime_ma_reverb_node_set_width(value pReverbNode, double value)
+	{
+		ma_reverb_node_set_width((ma_reverb_node *)val_data(pReverbNode), value);
+	}
+
+	double lime_ma_reverb_node_get_width(value pReverbNode)
+	{
+		return ma_reverb_node_get_width((ma_reverb_node *)val_data(pReverbNode));
+	}
+
+	void lime_ma_reverb_node_set_wet(value pReverbNode, double value)
+	{
+		ma_reverb_node_set_wet((ma_reverb_node *)val_data(pReverbNode), value);
+	}
+
+	double lime_ma_reverb_node_get_wet(value pReverbNode)
+	{
+		return ma_reverb_node_get_wet((ma_reverb_node *)val_data(pReverbNode));
+	}
+
+	void lime_ma_reverb_node_set_dry(value pReverbNode, double value)
+	{
+		ma_reverb_node_set_dry((ma_reverb_node *)val_data(pReverbNode), value);
+	}
+
+	double lime_ma_reverb_node_get_dry(value pReverbNode)
+	{
+		return ma_reverb_node_get_dry((ma_reverb_node *)val_data(pReverbNode));
+	}
+
+	void lime_ma_reverb_node_set_mode(value pReverbNode, double value)
+	{
+		ma_reverb_node_set_mode((ma_reverb_node *)val_data(pReverbNode), value);
+	}
+
+	double lime_ma_reverb_node_get_mode(value pReverbNode)
+	{
+		return ma_reverb_node_get_mode((ma_reverb_node *)val_data(pReverbNode));
+	}
+
 	void gc_ma_engine(value handle)
 	{
 		ma_engine *engine = (ma_engine *)val_data(handle);
@@ -1311,32 +1561,32 @@ namespace lime
 		}
 	}
 
-	void lime_ma_engine_process_proc(void *pUserData, float *pFramesOut, ma_uint64 frameCount)
-	{
-		AutoGCRoot *root = (AutoGCRoot *)pUserData;
-
-		if (root)
-		{
-			int base = 0;
-
-			gc_set_top_of_stack(&base, true);
-
-			val_call2(root->get(), CFFIPointer(pFramesOut, NULL), alloc_Int64(frameCount));
-
-			gc_set_top_of_stack(0, true);
-		}
-	}
-
 	value lime_ma_engine_init(value pConfig)
 	{
 		ma_engine_config config = ma_engine_config_init();
+
+		// Disable Fixed Sized Callback (For optimization)
+		config.deviceConfig.noFixedSizedCallback = MA_TRUE;
+
+		// Period Size In Frames Device Config
+		config.deviceConfig.periodSizeInFrames = val_int(val_field(pConfig, val_id("periodSizeInFrames")));
+
+		// Period Size In Milliseconds Device Config
+		config.deviceConfig.periodSizeInMilliseconds = val_int(val_field(pConfig, val_id("periodSizeInMilliseconds")));
+
+		// Periods Count Device Config
+		config.deviceConfig.periods = val_int(val_field(pConfig, val_id("periods")));
 
 		// WASAPI Device Config
 		config.deviceConfig.wasapi.usage = ma_wasapi_usage_games;
 
 		// AAudio Device Config
 		config.deviceConfig.aaudio.usage = ma_aaudio_usage_game;
+		config.deviceConfig.aaudio.contentType = ma_aaudio_content_type_sonification;
 		config.deviceConfig.aaudio.performanceMode = ma_aaudio_performance_mode_low_latency;
+
+		// Thread Priority Device Context Config
+		config.deviceConfig.contextConfig.threadPriority = ma_thread_priority_realtime;
 
 		// CoreAudio Device Context Config
 		config.deviceConfig.contextConfig.coreaudio.sessionCategory = ma_ios_session_category_playback;
@@ -1346,7 +1596,6 @@ namespace lime
 		config.listenerCount = val_int(val_field(pConfig, val_id("listenerCount")));
 		config.channels = val_int(val_field(pConfig, val_id("channels")));
 		config.sampleRate = val_int(val_field(pConfig, val_id("sampleRate")));
-		config.processingSizeInFrames = val_int(val_field(pConfig, val_id("processingSizeInFrames")));
 		config.spatializationVolumeSmoothTimeInFrames = val_int(val_field(pConfig, val_id("spatializationVolumeSmoothTimeInFrames")));
 		config.spatializationVolumeSmoothTimeInMilliseconds = val_int(val_field(pConfig, val_id("spatializationVolumeSmoothTimeInMilliseconds")));
 		config.defaultVolumeSmoothTimeInFrames = val_int(val_field(pConfig, val_id("defaultVolumeSmoothTimeInFrames")));
@@ -1354,14 +1603,6 @@ namespace lime
 		config.noAutoStart = val_bool(val_field(pConfig, val_id("noAutoStart")));
 		config.noDevice = val_bool(val_field(pConfig, val_id("noDevice")));
 		config.noClip = val_bool(val_field(pConfig, val_id("noClip")));
-
-		value onProcess = val_field(pConfig, val_id("onProcess"));
-
-		if (!val_is_null(onProcess))
-		{
-			config.pProcessUserData = new AutoGCRoot(onProcess);
-			config.onProcess = lime_ma_engine_process_proc;
-		}
 
 		ma_engine *engine = new ma_engine();
 
@@ -1427,9 +1668,9 @@ namespace lime
 	{
 		ma_uint64 framesRead = 0;
 
-		ma_engine_read_pcm_frames((ma_engine *)val_data(pEngine), (void *)val_data(pFrames), (ma_uint64)val_Int64(frameCount), &framesRead);
+		ma_engine_read_pcm_frames((ma_engine *)val_data(pEngine), (void *)val_data(pFrames), (ma_uint64)val_int64(frameCount), &framesRead);
 
-		return alloc_Int64(framesRead);
+		return alloc_int64(framesRead);
 	}
 
 	value lime_ma_engine_get_node_graph(value pEngine)
@@ -1449,22 +1690,22 @@ namespace lime
 
 	value lime_ma_engine_get_time_in_pcm_frames(value pEngine)
 	{
-		return alloc_Int64(ma_engine_get_time_in_pcm_frames((ma_engine *)val_data(pEngine)));
+		return alloc_int64(ma_engine_get_time_in_pcm_frames((ma_engine *)val_data(pEngine)));
 	}
 
 	value lime_ma_engine_get_time_in_milliseconds(value pEngine)
 	{
-		return alloc_Int64(ma_engine_get_time_in_milliseconds((ma_engine *)val_data(pEngine)));
+		return alloc_int64(ma_engine_get_time_in_milliseconds((ma_engine *)val_data(pEngine)));
 	}
 
 	int lime_ma_engine_set_time_in_pcm_frames(value pEngine, value globalTime)
 	{
-		return ma_engine_set_time_in_pcm_frames((ma_engine *)val_data(pEngine), (ma_uint64)val_Int64(globalTime));
+		return ma_engine_set_time_in_pcm_frames((ma_engine *)val_data(pEngine), (ma_uint64)val_int64(globalTime));
 	}
 
 	int lime_ma_engine_set_time_in_milliseconds(value pEngine, value globalTime)
 	{
-		return ma_engine_set_time_in_milliseconds((ma_engine *)val_data(pEngine), (ma_uint64)val_Int64(globalTime));
+		return ma_engine_set_time_in_milliseconds((ma_engine *)val_data(pEngine), (ma_uint64)val_int64(globalTime));
 	}
 
 	int lime_ma_engine_get_channels(value pEngine)
@@ -1486,7 +1727,7 @@ namespace lime
 			return 0;
 		}
 
-		return (double)device->playback.internalPeriodSizeInFrames * device->playback.internalPeriods * 1000.0 / device->playback.internalSampleRate;
+		return (double)(ma_device_get_period_size_in_frames(device) * 1000.0 / device->playback.internalSampleRate);
 	}
 
 	int lime_ma_engine_start(value pEngine)
@@ -1536,7 +1777,7 @@ namespace lime
 
 	value lime_ma_engine_listener_get_position(value pEngine, int listenerIndex)
 	{
-		return alloc_Vec3(ma_engine_listener_get_position((ma_engine *)val_data(pEngine), listenerIndex));
+		return alloc_ma_vec3f(ma_engine_listener_get_position((ma_engine *)val_data(pEngine), listenerIndex));
 	}
 
 	void lime_ma_engine_listener_set_direction(value pEngine, int listenerIndex, double x, double y, double z)
@@ -1546,7 +1787,7 @@ namespace lime
 
 	value lime_ma_engine_listener_get_direction(value pEngine, int listenerIndex)
 	{
-		return alloc_Vec3(ma_engine_listener_get_direction((ma_engine *)val_data(pEngine), listenerIndex));
+		return alloc_ma_vec3f(ma_engine_listener_get_direction((ma_engine *)val_data(pEngine), listenerIndex));
 	}
 
 	void lime_ma_engine_listener_set_velocity(value pEngine, int listenerIndex, double x, double y, double z)
@@ -1556,7 +1797,7 @@ namespace lime
 
 	value lime_ma_engine_listener_get_velocity(value pEngine, int listenerIndex)
 	{
-		return alloc_Vec3(ma_engine_listener_get_velocity((ma_engine *)val_data(pEngine), listenerIndex));
+		return alloc_ma_vec3f(ma_engine_listener_get_velocity((ma_engine *)val_data(pEngine), listenerIndex));
 	}
 
 	void lime_ma_engine_listener_set_cone(value pEngine, int listenerIndex, double innerAngleInRadians, double outerAngleInRadians, double outerGain)
@@ -1570,7 +1811,7 @@ namespace lime
 
 		ma_engine_listener_get_cone((ma_engine *)val_data(pEngine), listenerIndex, &(result.x), &(result.y), &(result.z));
 
-		return alloc_Vec3(result);
+		return alloc_ma_vec3f(result);
 	}
 
 	void lime_ma_engine_listener_set_world_up(value pEngine, int listenerIndex, double x, double y, double z)
@@ -1580,7 +1821,7 @@ namespace lime
 
 	value lime_ma_engine_listener_get_world_up(value pEngine, int listenerIndex)
 	{
-		return alloc_Vec3(ma_engine_listener_get_world_up((ma_engine *)val_data(pEngine), listenerIndex));
+		return alloc_ma_vec3f(ma_engine_listener_get_world_up((ma_engine *)val_data(pEngine), listenerIndex));
 	}
 
 	void lime_ma_engine_listener_set_enabled(value pEngine, int listenerIndex, bool isEnabled)
@@ -1593,58 +1834,154 @@ namespace lime
 		return ma_engine_listener_is_enabled((ma_engine *)val_data(pEngine), listenerIndex);
 	}
 
-	struct ma_sound_notifications_gc_roots
+	struct ma_sound_tap_list
 	{
-		AutoGCRoot *onAtEnd;
-		AutoGCRoot *onPreProcess;
-		AutoGCRoot *onProcess;
+		ma_spinlock lock;
+		ma_audio_ring_buffer *ringBuffers[8];
+		ma_uint32 count;
 	};
+
+	struct ma_sound_notifications_data
+	{
+		ma_gc_root_state *atEnd;
+		ma_sound_tap_list preTaps;
+		ma_sound_tap_list postTaps;
+	};
+
+	static void ma_sound_tap_list_write(ma_sound_tap_list *tapList, const float *pFrames, ma_uint64 frameCount)
+	{
+		ma_spinlock_lock(&tapList->lock);
+
+		for (ma_uint32 i = 0; i < tapList->count; i++)
+		{
+			ma_uint32 framesWritten = 0;
+
+			ma_audio_ring_buffer_write_pcm_frames(tapList->ringBuffers[i], (void *)pFrames, (ma_uint32)frameCount, &framesWritten);
+		}
+
+		ma_spinlock_unlock(&tapList->lock);
+	}
+
+	static bool ma_sound_tap_list_add(ma_sound_tap_list *tapList, ma_audio_ring_buffer *ringBuffer)
+	{
+		bool added = false;
+
+		ma_spinlock_lock(&tapList->lock);
+
+		for (ma_uint32 i = 0; i < tapList->count; i++)
+		{
+			if (tapList->ringBuffers[i] == ringBuffer)
+			{
+				added = true;
+
+				break;
+			}
+		}
+
+		if (!added && tapList->count < 8)
+		{
+			tapList->ringBuffers[tapList->count++] = ringBuffer;
+
+			added = true;
+		}
+
+		ma_spinlock_unlock(&tapList->lock);
+
+		return added;
+	}
+
+	static ma_uint32 ma_sound_tap_list_remove(ma_sound_tap_list *tapList, ma_audio_ring_buffer *ringBuffer)
+	{
+		ma_spinlock_lock(&tapList->lock);
+
+		for (ma_uint32 i = 0; i < tapList->count; i++)
+		{
+			if (tapList->ringBuffers[i] == ringBuffer)
+			{
+				tapList->ringBuffers[i] = tapList->ringBuffers[--tapList->count];
+
+				break;
+			}
+		}
+
+		ma_uint32 count = tapList->count;
+
+		ma_spinlock_unlock(&tapList->lock);
+
+		return count;
+	}
+
+	struct ma_sound_on_at_end_job
+	{
+		ma_gc_root_state *state;
+		ma_sound *pSound;
+	};
+
+	static void ma_sound_notifications_on_at_end_job_run(void *data)
+	{
+		ma_sound_on_at_end_job *job = (ma_sound_on_at_end_job *)data;
+
+		if (job->state->root)
+		{
+			value callback = job->state->root->get();
+
+			if (callback != NULL && !val_is_null(callback))
+			{
+				val_call0(callback);
+			}
+		}
+
+		ma_gc_root_state_release(job->state);
+
+		SDL_free(job);
+	}
 
 	void ma_sound_notifications_on_at_end(void *pUserData, ma_sound *pSound)
 	{
-		AutoGCRoot *root = (AutoGCRoot *)(((ma_sound_notifications_gc_roots *)pUserData)->onAtEnd);
+		ma_sound_notifications_data *data = (ma_sound_notifications_data *)pUserData;
 
-		if (root)
+		if (!data || !data->atEnd)
 		{
-			int base = 0;
+			return;
+		}
 
-			gc_set_top_of_stack(&base, true);
+		ma_sound_on_at_end_job *job = (ma_sound_on_at_end_job *)SDL_malloc(sizeof(ma_sound_on_at_end_job));
 
-			val_call1(root->get(), CFFIPointer(pSound, NULL));
+		if (!job)
+		{
+			return;
+		}
 
-			gc_set_top_of_stack(0, true);
+		SDL_AddAtomicInt(&data->atEnd->refCount, 1);
+
+		job->state = data->atEnd;
+		job->pSound = pSound;
+
+		if (!SDL_RunOnMainThread(ma_sound_notifications_on_at_end_job_run, job, false))
+		{
+			ma_gc_root_state_release(job->state);
+
+			SDL_free(job);
 		}
 	}
 
 	void ma_sound_notifications_on_pre_process(void *pUserData, ma_sound *pSound, float *pFrames, ma_uint64 frameCount)
 	{
-		AutoGCRoot *root = (AutoGCRoot *)(((ma_sound_notifications_gc_roots *)pUserData)->onPreProcess);
+		ma_sound_notifications_data *data = (ma_sound_notifications_data *)pUserData;
 
-		if (root)
+		if (data)
 		{
-			int base = 0;
-
-			gc_set_top_of_stack(&base, true);
-
-			val_call3(root->get(), CFFIPointer(pSound, NULL), CFFIPointer(pFrames, NULL), alloc_Int64(frameCount));
-
-			gc_set_top_of_stack(0, true);
+			ma_sound_tap_list_write(&data->preTaps, pFrames, frameCount);
 		}
 	}
 
 	void ma_sound_notifications_on_process(void *pUserData, ma_sound *pSound, float *pFrames, ma_uint64 frameCount)
 	{
-		AutoGCRoot *root = (AutoGCRoot *)(((ma_sound_notifications_gc_roots *)pUserData)->onProcess);
+		ma_sound_notifications_data *data = (ma_sound_notifications_data *)pUserData;
 
-		if (root)
+		if (data)
 		{
-			int base = 0;
-
-			gc_set_top_of_stack(&base, true);
-
-			val_call3(root->get(), CFFIPointer(pSound, NULL), CFFIPointer(pFrames, NULL), alloc_Int64(frameCount));
-
-			gc_set_top_of_stack(0, true);
+			ma_sound_tap_list_write(&data->postTaps, pFrames, frameCount);
 		}
 	}
 
@@ -1654,28 +1991,15 @@ namespace lime
 
 		if (sound)
 		{
-			ma_sound_notifications_gc_roots *gc_roots = (ma_sound_notifications_gc_roots *)sound->notifications.pUserData;
+			ma_sound_notifications_data *data = (ma_sound_notifications_data *)sound->notifications.pUserData;
 
 			ma_sound_uninit(sound);
 
-			if (gc_roots)
+			if (data)
 			{
-				if (gc_roots->onAtEnd)
-				{
-					delete gc_roots->onAtEnd;
-				}
+				ma_gc_root_state_detach(data->atEnd);
 
-				if (gc_roots->onPreProcess)
-				{
-					delete gc_roots->onPreProcess;
-				}
-
-				if (gc_roots->onProcess)
-				{
-					delete gc_roots->onProcess;
-				}
-
-				delete gc_roots;
+				delete data;
 			}
 
 			delete sound;
@@ -1698,62 +2022,43 @@ namespace lime
 		config.initialAttachmentInputBusIndex = val_int(val_field(pConfig, val_id("initialAttachmentInputBusIndex")));
 		config.flags = val_int(val_field(pConfig, val_id("flags")));
 		config.volumeSmoothTimeInPCMFrames = val_int(val_field(pConfig, val_id("volumeSmoothTimeInPCMFrames")));
-		config.initialSeekPointInPCMFrames = (ma_uint64)val_Int64(val_field(pConfig, val_id("initialSeekPointInPCMFrames")));
+		config.initialSeekPointInPCMFrames = (ma_uint64)val_int64(val_field(pConfig, val_id("initialSeekPointInPCMFrames")));
 
 		value rangeBegInPCMFrames = val_field(pConfig, val_id("rangeBegInPCMFrames"));
 		value rangeEndInPCMFrames = val_field(pConfig, val_id("rangeEndInPCMFrames"));
 		value loopPointBegInPCMFrames = val_field(pConfig, val_id("loopPointBegInPCMFrames"));
 		value loopPointEndInPCMFrames = val_field(pConfig, val_id("loopPointEndInPCMFrames"));
 
-		config.rangeBegInPCMFrames = (ma_uint64)val_Int64(rangeBegInPCMFrames);
-		config.rangeEndInPCMFrames = val_is_null(rangeEndInPCMFrames) ? ~((ma_uint64)0) : (ma_uint64)val_Int64(rangeEndInPCMFrames);
-		config.loopPointBegInPCMFrames = (ma_uint64)val_Int64(loopPointBegInPCMFrames);
-		config.loopPointEndInPCMFrames = val_is_null(loopPointEndInPCMFrames) ? ~((ma_uint64)0) : (ma_uint64)val_Int64(loopPointEndInPCMFrames);
+		config.rangeBegInPCMFrames = (ma_uint64)val_int64(rangeBegInPCMFrames);
+		config.rangeEndInPCMFrames = val_is_null(rangeEndInPCMFrames) ? ~((ma_uint64)0) : (ma_uint64)val_int64(rangeEndInPCMFrames);
+		config.loopPointBegInPCMFrames = (ma_uint64)val_int64(loopPointBegInPCMFrames);
+		config.loopPointEndInPCMFrames = val_is_null(loopPointEndInPCMFrames) ? ~((ma_uint64)0) : (ma_uint64)val_int64(loopPointEndInPCMFrames);
 
 		value pNotifications = val_field(pConfig, val_id("pNotifications"));
 
-		ma_sound_notifications notifications;
+		ma_sound_notifications notifications = ma_sound_notifications_init();
 
-		ma_sound_notifications_gc_roots *gc_roots = nullptr;
+		ma_sound_notifications_data *data = new ma_sound_notifications_data();
 
 		if (!val_is_null(pNotifications))
 		{
 			value onAtEnd = val_field(pNotifications, val_id("onAtEnd"));
-			value onPreProcess = val_field(pNotifications, val_id("onPreProcess"));
-			value onProcess = val_field(pNotifications, val_id("onProcess"));
 
-			if (!val_is_null(onAtEnd) || !val_is_null(onPreProcess) || !val_is_null(onProcess))
+			if (!val_is_null(onAtEnd))
 			{
-				notifications = ma_sound_notifications_init();
+				notifications.onAtEnd = ma_sound_notifications_on_at_end;
 
-				gc_roots = new ma_sound_notifications_gc_roots{nullptr, nullptr};
+				data->atEnd = new ma_gc_root_state();
 
-				if (!val_is_null(onAtEnd))
-				{
-					notifications.onAtEnd = ma_sound_notifications_on_at_end;
+				SDL_SetAtomicInt(&data->atEnd->refCount, 1);
 
-					gc_roots->onAtEnd = new AutoGCRoot(onAtEnd);
-				}
-
-				if (!val_is_null(onPreProcess))
-				{
-					notifications.onPreProcess = ma_sound_notifications_on_pre_process;
-
-					gc_roots->onPreProcess = new AutoGCRoot(onPreProcess);
-				}
-
-				if (!val_is_null(onProcess))
-				{
-					notifications.onProcess = ma_sound_notifications_on_process;
-
-					gc_roots->onProcess = new AutoGCRoot(onProcess);
-				}
-
-				notifications.pUserData = gc_roots;
-
-				config.pNotifications = &notifications;
+				data->atEnd->root = new AutoGCRoot(onAtEnd);
 			}
 		}
+
+		notifications.pUserData = data;
+
+		config.pNotifications = &notifications;
 
 		ma_sound *sound = new ma_sound();
 
@@ -1761,24 +2066,11 @@ namespace lime
 
 		if (result != MA_SUCCESS)
 		{
-			if (gc_roots)
+			if (data)
 			{
-				if (gc_roots->onAtEnd)
-				{
-					delete gc_roots->onAtEnd;
-				}
+				ma_gc_root_state_detach(data->atEnd);
 
-				if (gc_roots->onPreProcess)
-				{
-					delete gc_roots->onPreProcess;
-				}
-
-				if (gc_roots->onProcess)
-				{
-					delete gc_roots->onProcess;
-				}
-
-				delete gc_roots;
+				delete data;
 			}
 
 			delete sound;
@@ -1795,33 +2087,81 @@ namespace lime
 
 		if (sound)
 		{
-			ma_sound_notifications_gc_roots *gc_roots = (ma_sound_notifications_gc_roots *)sound->notifications.pUserData;
+			ma_sound_notifications_data *data = (ma_sound_notifications_data *)sound->notifications.pUserData;
 
 			ma_sound_uninit(sound);
 
-			if (gc_roots)
+			if (data)
 			{
-				if (gc_roots->onAtEnd)
-				{
-					delete gc_roots->onAtEnd;
-				}
+				ma_gc_root_state_detach(data->atEnd);
 
-				if (gc_roots->onPreProcess)
-				{
-					delete gc_roots->onPreProcess;
-				}
-
-				if (gc_roots->onProcess)
-				{
-					delete gc_roots->onProcess;
-				}
-
-				delete gc_roots;
+				delete data;
 			}
 
 			free_abstract(pSound);
 
 			delete sound;
+		}
+	}
+
+	bool lime_ma_sound_add_tap(value pSound, value pRingBuffer, bool isPost)
+	{
+		ma_sound *sound = (ma_sound *)val_data(pSound);
+
+		ma_audio_ring_buffer *ringBuffer = (ma_audio_ring_buffer *)val_data(pRingBuffer);
+
+		if (!sound || !ringBuffer)
+		{
+			return false;
+		}
+
+		ma_sound_notifications_data *data = (ma_sound_notifications_data *)sound->notifications.pUserData;
+
+		if (!data || !ma_sound_tap_list_add(isPost ? &data->postTaps : &data->preTaps, ringBuffer))
+		{
+			return false;
+		}
+
+		if (isPost)
+		{
+			sound->notifications.onProcess = ma_sound_notifications_on_process;
+		}
+		else
+		{
+			sound->notifications.onPreProcess = ma_sound_notifications_on_pre_process;
+		}
+
+		return true;
+	}
+
+	void lime_ma_sound_remove_tap(value pSound, value pRingBuffer, bool isPost)
+	{
+		ma_sound *sound = (ma_sound *)val_data(pSound);
+
+		ma_audio_ring_buffer *ringBuffer = (ma_audio_ring_buffer *)val_data(pRingBuffer);
+
+		if (!sound || !ringBuffer)
+		{
+			return;
+		}
+
+		ma_sound_notifications_data *data = (ma_sound_notifications_data *)sound->notifications.pUserData;
+
+		if (!data)
+		{
+			return;
+		}
+
+		if (ma_sound_tap_list_remove(isPost ? &data->postTaps : &data->preTaps, ringBuffer) == 0)
+		{
+			if (isPost)
+			{
+				sound->notifications.onProcess = NULL;
+			}
+			else
+			{
+				sound->notifications.onPreProcess = NULL;
+			}
 		}
 	}
 
@@ -1847,12 +2187,12 @@ namespace lime
 
 	int lime_ma_sound_stop_with_fade_in_pcm_frames(value pSound, value fadeLength)
 	{
-		return ma_sound_stop_with_fade_in_pcm_frames((ma_sound *)val_data(pSound), (ma_uint64)val_Int64(fadeLength));
+		return ma_sound_stop_with_fade_in_pcm_frames((ma_sound *)val_data(pSound), (ma_uint64)val_int64(fadeLength));
 	}
 
 	int lime_ma_sound_stop_with_fade_in_milliseconds(value pSound, value fadeLength)
 	{
-		return ma_sound_stop_with_fade_in_milliseconds((ma_sound *)val_data(pSound), (ma_uint64)val_Int64(fadeLength));
+		return ma_sound_stop_with_fade_in_milliseconds((ma_sound *)val_data(pSound), (ma_uint64)val_int64(fadeLength));
 	}
 
 	void lime_ma_sound_reset_start_time(value pSound)
@@ -1942,7 +2282,7 @@ namespace lime
 
 	value lime_ma_sound_get_direction_to_listener(value pSound)
 	{
-		return alloc_Vec3(ma_sound_get_direction_to_listener((ma_sound *)val_data(pSound)));
+		return alloc_ma_vec3f(ma_sound_get_direction_to_listener((ma_sound *)val_data(pSound)));
 	}
 
 	void lime_ma_sound_set_position(value pSound, double x, double y, double z)
@@ -1952,7 +2292,7 @@ namespace lime
 
 	value lime_ma_sound_get_position(value pSound)
 	{
-		return alloc_Vec3(ma_sound_get_position((ma_sound *)val_data(pSound)));
+		return alloc_ma_vec3f(ma_sound_get_position((ma_sound *)val_data(pSound)));
 	}
 
 	void lime_ma_sound_set_direction(value pSound, double x, double y, double z)
@@ -1962,7 +2302,7 @@ namespace lime
 
 	value lime_ma_sound_get_direction(value pSound)
 	{
-		return alloc_Vec3(ma_sound_get_direction((ma_sound *)val_data(pSound)));
+		return alloc_ma_vec3f(ma_sound_get_direction((ma_sound *)val_data(pSound)));
 	}
 
 	void lime_ma_sound_set_velocity(value pSound, double x, double y, double z)
@@ -1972,7 +2312,7 @@ namespace lime
 
 	value lime_ma_sound_get_velocity(value pSound)
 	{
-		return alloc_Vec3(ma_sound_get_velocity((ma_sound *)val_data(pSound)));
+		return alloc_ma_vec3f(ma_sound_get_velocity((ma_sound *)val_data(pSound)));
 	}
 
 	void lime_ma_sound_set_attenuation_model(value pSound, int attenuationModel)
@@ -2086,7 +2426,7 @@ namespace lime
 
 		ma_sound_get_cone((ma_sound *)val_data(pSound), &(result.x), &(result.y), &(result.z));
 
-		return alloc_Vec3(result);
+		return alloc_ma_vec3f(result);
 	}
 
 	void lime_ma_sound_set_doppler_factor(value pSound, double dopplerFactor)
@@ -2111,22 +2451,22 @@ namespace lime
 
 	void lime_ma_sound_set_fade_in_pcm_frames(value pSound, double volumeBeg, double volumeEnd, value fadeLengthInFrames)
 	{
-		ma_sound_set_fade_in_pcm_frames((ma_sound *)val_data(pSound), volumeBeg, volumeEnd, (ma_uint64)val_Int64(fadeLengthInFrames));
+		ma_sound_set_fade_in_pcm_frames((ma_sound *)val_data(pSound), volumeBeg, volumeEnd, (ma_uint64)val_int64(fadeLengthInFrames));
 	}
 
 	void lime_ma_sound_set_fade_in_milliseconds(value pSound, double volumeBeg, double volumeEnd, value fadeLengthInMilliseconds)
 	{
-		ma_sound_set_fade_in_milliseconds((ma_sound *)val_data(pSound), volumeBeg, volumeEnd, (ma_uint64)val_Int64(fadeLengthInMilliseconds));
+		ma_sound_set_fade_in_milliseconds((ma_sound *)val_data(pSound), volumeBeg, volumeEnd, (ma_uint64)val_int64(fadeLengthInMilliseconds));
 	}
 
 	void lime_ma_sound_set_fade_start_in_pcm_frames(value pSound, double volumeBeg, double volumeEnd, value fadeLengthInFrames, value absoluteGlobalTimeInFrames)
 	{
-		ma_sound_set_fade_start_in_pcm_frames((ma_sound *)val_data(pSound), volumeBeg, volumeEnd, (ma_uint64)val_Int64(fadeLengthInFrames), (ma_uint64)val_Int64(absoluteGlobalTimeInFrames));
+		ma_sound_set_fade_start_in_pcm_frames((ma_sound *)val_data(pSound), volumeBeg, volumeEnd, (ma_uint64)val_int64(fadeLengthInFrames), (ma_uint64)val_int64(absoluteGlobalTimeInFrames));
 	}
 
 	void lime_ma_sound_set_fade_start_in_milliseconds(value pSound, double volumeBeg, double volumeEnd, value fadeLengthInMilliseconds, value absoluteGlobalTimeInMilliseconds)
 	{
-		ma_sound_set_fade_start_in_milliseconds((ma_sound *)val_data(pSound), volumeBeg, volumeEnd, (ma_uint64)val_Int64(fadeLengthInMilliseconds), (ma_uint64)val_Int64(absoluteGlobalTimeInMilliseconds));
+		ma_sound_set_fade_start_in_milliseconds((ma_sound *)val_data(pSound), volumeBeg, volumeEnd, (ma_uint64)val_int64(fadeLengthInMilliseconds), (ma_uint64)val_int64(absoluteGlobalTimeInMilliseconds));
 	}
 
 	double lime_ma_sound_get_current_fade_volume(value pSound)
@@ -2136,32 +2476,32 @@ namespace lime
 
 	void lime_ma_sound_set_start_time_in_pcm_frames(value pSound, value absoluteGlobalTimeInFrames)
 	{
-		ma_sound_set_start_time_in_pcm_frames((ma_sound *)val_data(pSound), (ma_uint64)val_Int64(absoluteGlobalTimeInFrames));
+		ma_sound_set_start_time_in_pcm_frames((ma_sound *)val_data(pSound), (ma_uint64)val_int64(absoluteGlobalTimeInFrames));
 	}
 
 	void lime_ma_sound_set_start_time_in_milliseconds(value pSound, value absoluteGlobalTimeInMilliseconds)
 	{
-		ma_sound_set_start_time_in_milliseconds((ma_sound *)val_data(pSound), (ma_uint64)val_Int64(absoluteGlobalTimeInMilliseconds));
+		ma_sound_set_start_time_in_milliseconds((ma_sound *)val_data(pSound), (ma_uint64)val_int64(absoluteGlobalTimeInMilliseconds));
 	}
 
 	void lime_ma_sound_set_stop_time_in_pcm_frames(value pSound, value absoluteGlobalTimeInFrames)
 	{
-		ma_sound_set_stop_time_in_pcm_frames((ma_sound *)val_data(pSound), (ma_uint64)val_Int64(absoluteGlobalTimeInFrames));
+		ma_sound_set_stop_time_in_pcm_frames((ma_sound *)val_data(pSound), (ma_uint64)val_int64(absoluteGlobalTimeInFrames));
 	}
 
 	void lime_ma_sound_set_stop_time_in_milliseconds(value pSound, value absoluteGlobalTimeInMilliseconds)
 	{
-		ma_sound_set_stop_time_in_milliseconds((ma_sound *)val_data(pSound), (ma_uint64)val_Int64(absoluteGlobalTimeInMilliseconds));
+		ma_sound_set_stop_time_in_milliseconds((ma_sound *)val_data(pSound), (ma_uint64)val_int64(absoluteGlobalTimeInMilliseconds));
 	}
 
 	void lime_ma_sound_set_stop_time_with_fade_in_pcm_frames(value pSound, value stopAbsoluteGlobalTimeInFrames, value fadeLengthInFrames)
 	{
-		ma_sound_set_stop_time_with_fade_in_pcm_frames((ma_sound *)val_data(pSound), (ma_uint64)val_Int64(stopAbsoluteGlobalTimeInFrames), (ma_uint64)val_Int64(fadeLengthInFrames));
+		ma_sound_set_stop_time_with_fade_in_pcm_frames((ma_sound *)val_data(pSound), (ma_uint64)val_int64(stopAbsoluteGlobalTimeInFrames), (ma_uint64)val_int64(fadeLengthInFrames));
 	}
 
 	void lime_ma_sound_set_stop_time_with_fade_in_milliseconds(value pSound, value stopAbsoluteGlobalTimeInMilliseconds, value fadeLengthInMilliseconds)
 	{
-		ma_sound_set_stop_time_with_fade_in_milliseconds((ma_sound *)val_data(pSound), (ma_uint64)val_Int64(stopAbsoluteGlobalTimeInMilliseconds), (ma_uint64)val_Int64(fadeLengthInMilliseconds));
+		ma_sound_set_stop_time_with_fade_in_milliseconds((ma_sound *)val_data(pSound), (ma_uint64)val_int64(stopAbsoluteGlobalTimeInMilliseconds), (ma_uint64)val_int64(fadeLengthInMilliseconds));
 	}
 
 	bool lime_ma_sound_is_playing(value pSound)
@@ -2171,12 +2511,12 @@ namespace lime
 
 	value lime_ma_sound_get_time_in_pcm_frames(value pSound)
 	{
-		return alloc_Int64(ma_sound_get_time_in_pcm_frames((ma_sound *)val_data(pSound)));
+		return alloc_int64(ma_sound_get_time_in_pcm_frames((ma_sound *)val_data(pSound)));
 	}
 
 	value lime_ma_sound_get_time_in_milliseconds(value pSound)
 	{
-		return alloc_Int64(ma_sound_get_time_in_milliseconds((ma_sound *)val_data(pSound)));
+		return alloc_int64(ma_sound_get_time_in_milliseconds((ma_sound *)val_data(pSound)));
 	}
 
 	void lime_ma_sound_set_looping(value pSound, bool isLooping)
@@ -2196,7 +2536,7 @@ namespace lime
 
 	int lime_ma_sound_seek_to_pcm_frame(value pSound, value frameIndex)
 	{
-		return ma_sound_seek_to_pcm_frame((ma_sound *)val_data(pSound), (ma_uint64)val_Int64(frameIndex));
+		return ma_sound_seek_to_pcm_frame((ma_sound *)val_data(pSound), (ma_uint64)val_int64(frameIndex));
 	}
 
 	int lime_ma_sound_seek_to_second(value pSound, double seekPointInSeconds)
@@ -2240,7 +2580,7 @@ namespace lime
 
 		ma_sound_get_cursor_in_pcm_frames((ma_sound *)val_data(pSound), &cursor);
 
-		return alloc_Int64(cursor);
+		return alloc_int64(cursor);
 	}
 
 	value lime_ma_sound_get_length_in_pcm_frames(value pSound)
@@ -2249,7 +2589,7 @@ namespace lime
 
 		ma_sound_get_length_in_pcm_frames((ma_sound *)val_data(pSound), &length);
 
-		return alloc_Int64(length);
+		return alloc_int64(length);
 	}
 
 	double lime_ma_sound_get_cursor_in_seconds(value pSound)
@@ -2355,6 +2695,24 @@ namespace lime
 	DEFINE_PRIME1v(lime_ma_delay_node_uninit);
 	DEFINE_PRIME2v(lime_ma_delay_node_set_decay);
 	DEFINE_PRIME1(lime_ma_delay_node_get_decay);
+	DEFINE_PRIME2(lime_ma_bridge_node_init);
+	DEFINE_PRIME1v(lime_ma_bridge_node_uninit);
+	DEFINE_PRIME1(lime_ma_bridge_node_get_input_ring_buffer);
+	DEFINE_PRIME1(lime_ma_bridge_node_get_output_ring_buffer);
+	DEFINE_PRIME2(lime_ma_reverb_node_init);
+	DEFINE_PRIME1v(lime_ma_reverb_node_uninit);
+	DEFINE_PRIME2v(lime_ma_reverb_node_set_room_size);
+	DEFINE_PRIME1(lime_ma_reverb_node_get_room_size);
+	DEFINE_PRIME2v(lime_ma_reverb_node_set_damping);
+	DEFINE_PRIME1(lime_ma_reverb_node_get_damping);
+	DEFINE_PRIME2v(lime_ma_reverb_node_set_width);
+	DEFINE_PRIME1(lime_ma_reverb_node_get_width);
+	DEFINE_PRIME2v(lime_ma_reverb_node_set_wet);
+	DEFINE_PRIME1(lime_ma_reverb_node_get_wet);
+	DEFINE_PRIME2v(lime_ma_reverb_node_set_dry);
+	DEFINE_PRIME1(lime_ma_reverb_node_get_dry);
+	DEFINE_PRIME2v(lime_ma_reverb_node_set_mode);
+	DEFINE_PRIME1(lime_ma_reverb_node_get_mode);
 	DEFINE_PRIME1(lime_ma_engine_init);
 	DEFINE_PRIME1v(lime_ma_engine_uninit);
 	DEFINE_PRIME3(lime_ma_engine_read_pcm_frames);
@@ -2390,6 +2748,8 @@ namespace lime
 	DEFINE_PRIME2(lime_ma_engine_listener_is_enabled);
 	DEFINE_PRIME2(lime_ma_sound_init);
 	DEFINE_PRIME1v(lime_ma_sound_uninit);
+	DEFINE_PRIME3(lime_ma_sound_add_tap);
+	DEFINE_PRIME3v(lime_ma_sound_remove_tap);
 	DEFINE_PRIME1(lime_ma_sound_get_engine);
 	DEFINE_PRIME1(lime_ma_sound_get_data_source);
 	DEFINE_PRIME1(lime_ma_sound_start);

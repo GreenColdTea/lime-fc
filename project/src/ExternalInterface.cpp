@@ -22,13 +22,10 @@
 #include <events/TouchEvent.h>
 #include <events/WindowEvent.h>
 #include <graphics/format/UniversalImage.h>
-#include <graphics/Image.h>
 #include <graphics/ImageBuffer.h>
-#include <hx/CFFIPrime.h>
+#include <system/CFFI.h>
 #include <system/CFFIPointer.h>
 #include <system/Clipboard.h>
-#include <system/Endian.h>
-#include <system/FileWatcher.h>
 #include <system/JNI.h>
 #include <system/System.h>
 #include <text/Font.h>
@@ -39,9 +36,11 @@
 #include <ui/KeyCode.h>
 #include <ui/Touch.h>
 #include <ui/Window.h>
+#include <utils/Bytes.h>
 #include <utils/compress/LZMA.h>
 #include <utils/compress/Zlib.h>
 #include <utils/File.h>
+#include <utils/HaxeResource.h>
 
 #ifdef HX_WINDOWS
 #include <codecvt>
@@ -58,14 +57,6 @@ namespace lime
 	{
 		Application *application = (Application *)val_data(handle);
 		delete application;
-	}
-
-	void gc_file_watcher(value handle)
-	{
-#ifdef LIME_EFSW
-		FileWatcher *watcher = (FileWatcher *)val_data(handle);
-		delete watcher;
-#endif
 	}
 
 	void gc_font(value handle)
@@ -137,8 +128,8 @@ namespace lime
 
 	void lime_application_event_manager_register(value callback, value eventObject)
 	{
-		ApplicationEvent::callback = new ValuePointer(callback);
-		ApplicationEvent::eventObject = new ValuePointer(eventObject);
+		ApplicationEvent::callback = new AutoGCRoot(callback);
+		ApplicationEvent::eventObject = new AutoGCRoot(eventObject);
 	}
 
 	int lime_application_alert(value application, int type, HxString message, HxString title, value buttons)
@@ -192,23 +183,13 @@ namespace lime
 		return app->Update();
 	}
 
-	value lime_bytes_from_data_pointer(double data, int length, value _bytes)
-	{
-		uintptr_t ptr = (uintptr_t)data;
-		Bytes bytes(_bytes);
-		bytes.Resize(length);
-
-		if (ptr)
-		{
-			memcpy(bytes.b, (const void *)ptr, length);
-		}
-
-		return bytes.Value(_bytes);
-	}
-
 	double lime_bytes_get_data_pointer(value bytes)
 	{
-		Bytes data = Bytes(bytes);
+		if (val_is_null(bytes))
+			return 0;
+
+		Bytes data(bytes);
+
 		return (uintptr_t)data.b;
 	}
 
@@ -217,35 +198,47 @@ namespace lime
 		if (val_is_null(bytes))
 			return 0;
 
-		Bytes data = Bytes(bytes);
+		Bytes data(bytes);
+
 		return (uintptr_t)data.b + offset;
 	}
 
-	value lime_bytes_read_file(HxString path, value bytes)
+	void lime_haxe_resource_init(value listNames, value getBytes)
 	{
-		Bytes data(bytes);
+		HaxeResource::Init(val_is_null(listNames) ? NULL : new AutoGCRoot(listNames), val_is_null(getBytes) ? NULL : new AutoGCRoot(getBytes));
+	}
 
+	int lime_bytes_read_file(HxString path, value bytes)
+	{
 		File file(hxs_utf8(path, nullptr), "rb");
 
-		if (file.handle)
+		if (!file.handle)
 		{
-			file.Seek(0, SEEK_END);
-
-			int size = (int)file.Tell();
-
-			file.Seek(0, SEEK_SET);
-
-			if (size > 0)
-			{
-				data.Resize(size);
-
-				file.Read(data.b, size);
-			}
-
-			file.Close();
+			return 0;
 		}
 
-		return data.Value(bytes);
+		file.Seek(0, SEEK_END);
+
+		int size = (int)file.Tell();
+
+		file.Seek(0, SEEK_SET);
+
+		if (size <= 0)
+		{
+			file.Close();
+
+			return 0;
+		}
+
+		Bytes data(bytes);
+
+		data.Resize(size);
+
+		int bytesRead = (int)file.Read(data.b, data.length);
+
+		file.Close();
+
+		return bytesRead;
 	}
 
 	void lime_bytes_write_file(HxString path, value bytes)
@@ -274,8 +267,8 @@ namespace lime
 
 	void lime_clipboard_event_manager_register(value callback, value eventObject)
 	{
-		ClipboardEvent::callback = new ValuePointer(callback);
-		ClipboardEvent::eventObject = new ValuePointer(eventObject);
+		ClipboardEvent::callback = new AutoGCRoot(callback);
+		ClipboardEvent::eventObject = new AutoGCRoot(eventObject);
 	}
 
 	value lime_clipboard_get_text()
@@ -305,37 +298,35 @@ namespace lime
 		return (uintptr_t)pointer + offset;
 	}
 
-	value lime_deflate_compress(value buffer, value bytes)
+	bool lime_deflate_compress(value buffer, value bytes)
 	{
 		Bytes data(buffer);
+
 		Bytes result(bytes);
 
-		Zlib::Compress(DEFLATE, &data, &result);
-
-		return result.Value(bytes);
+		return Zlib::Compress(DEFLATE, &data, &result);
 	}
 
-	value lime_deflate_decompress(value buffer, value bytes)
+	bool lime_deflate_decompress(value buffer, value bytes)
 	{
 		Bytes data(buffer);
+
 		Bytes result(bytes);
 
-		Zlib::Decompress(DEFLATE, &data, &result);
-
-		return result.Value(bytes);
+		return Zlib::Decompress(DEFLATE, &data, &result);
 	}
 
 	void lime_drop_event_manager_register(value callback, value eventObject)
 	{
-		DropEvent::callback = new ValuePointer(callback);
-		DropEvent::eventObject = new ValuePointer(eventObject);
+		DropEvent::callback = new AutoGCRoot(callback);
+		DropEvent::eventObject = new AutoGCRoot(eventObject);
 	}
 
 	void lime_file_dialog_open_directory(value window, HxString title, value callback, HxString defaultPath, bool allowMultiple)
 	{
 		Window *targetWindow = window ? (Window *)val_data(window) : nullptr;
 		const char *targetTitle = hxs_utf8(title, nullptr);
-		ValuePointer *targetCallback = new ValuePointer(callback);
+		AutoGCRoot *targetCallback = new AutoGCRoot(callback);
 		const char *targetDefaultPath = hxs_utf8(defaultPath, nullptr);
 
 		FileDialog::OpenDirectory(
@@ -350,7 +341,7 @@ namespace lime
 						val_array_set_i(files, i, alloc_string(filelist[i]));
 					}
 
-					targetCallback->Call(files);
+					val_call1(targetCallback->get(), files);
 
 					delete targetCallback;
 				}
@@ -362,7 +353,7 @@ namespace lime
 	{
 		Window *targetWindow = window ? (Window *)val_data(window) : nullptr;
 		const char *targetTitle = hxs_utf8(title, nullptr);
-		ValuePointer *targetCallback = new ValuePointer(callback);
+		AutoGCRoot *targetCallback = new AutoGCRoot(callback);
 		const char *targetDefaultPath = hxs_utf8(defaultPath, nullptr);
 
 		int targetCount = 0;
@@ -396,7 +387,7 @@ namespace lime
 						val_array_set_i(files, i, alloc_string(filelist[i]));
 					}
 
-					targetCallback->Call(files, alloc_int(filter));
+					val_call2(targetCallback->get(), files, alloc_int(filter));
 
 					delete targetCallback;
 				}
@@ -408,7 +399,7 @@ namespace lime
 	{
 		Window *targetWindow = window ? (Window *)val_data(window) : nullptr;
 		const char *targetTitle = hxs_utf8(title, nullptr);
-		ValuePointer *targetCallback = new ValuePointer(callback);
+		AutoGCRoot *targetCallback = new AutoGCRoot(callback);
 		const char *targetDefaultPath = hxs_utf8(defaultPath, nullptr);
 
 		int targetCount = 0;
@@ -435,48 +426,12 @@ namespace lime
 			[targetCallback](const char *const *filelist, int filecount, int filter) {
 				if (targetCallback)
 				{
-					targetCallback->Call((filelist && filelist[0]) ? alloc_string(filelist[0]) : alloc_null(), alloc_int(filter));
+					val_call2(targetCallback->get(), (filelist && filelist[0]) ? alloc_string(filelist[0]) : alloc_null(), alloc_int(filter));
 
 					delete targetCallback;
 				}
 			},
 			targetNames.data(), targetPatterns.data(), targetCount, targetDefaultPath);
-	}
-
-	value lime_file_watcher_create(value callback)
-	{
-		#ifdef LIME_EFSW
-		FileWatcher *watcher = new FileWatcher(callback);
-		return CFFIPointer(watcher, gc_file_watcher);
-		#else
-		return alloc_null();
-		#endif
-	}
-
-	value lime_file_watcher_add_directory(value handle, value path, bool recursive)
-	{
-		#ifdef LIME_EFSW
-		FileWatcher *watcher = (FileWatcher *)val_data(handle);
-		return alloc_int(watcher->AddDirectory(val_string(path), recursive));
-		#else
-		return alloc_int(0);
-		#endif
-	}
-
-	void lime_file_watcher_remove_directory(value handle, value watchID)
-	{
-		#ifdef LIME_EFSW
-		FileWatcher *watcher = (FileWatcher *)val_data(handle);
-		watcher->RemoveDirectory(val_int(watchID));
-		#endif
-	}
-
-	void lime_file_watcher_update(value handle)
-	{
-		#ifdef LIME_EFSW
-		FileWatcher *watcher = (FileWatcher *)val_data(handle);
-		watcher->Update();
-		#endif
 	}
 
 	int lime_font_get_ascender(value fontHandle)
@@ -570,20 +525,29 @@ namespace lime
 	{
 		Bytes bytes(data);
 
-		Resource resource = Resource(&bytes);
+		File *file = new File(&bytes, true);
 
-		Font *font = new Font(&resource, 0);
-
-		if (font)
+		if (file->handle)
 		{
-			if (font->face)
+			Font *font = new Font(file, 0);
+
+			if (font)
 			{
-				return CFFIPointer(font, gc_font);
+				if (font->face)
+				{
+					return CFFIPointer(font, gc_font);
+				}
+				else
+				{
+					delete font;
+				}
 			}
-			else
-			{
-				delete font;
-			}
+		}
+		else
+		{
+			file->Close();
+
+			delete file;
 		}
 
 		return alloc_null();
@@ -591,40 +555,44 @@ namespace lime
 
 	value lime_font_load_file(value data)
 	{
-		Resource resource = Resource(val_string(data));
+		File *file = new File(val_string(data), "rb");
 
-		Font *font = new Font(&resource, 0);
-
-		if (font)
+		if (file->handle)
 		{
-			if (font->face)
+			Font *font = new Font(file, 0);
+
+			if (font)
 			{
-				return CFFIPointer(font, gc_font);
+				if (font->face)
+				{
+					return CFFIPointer(font, gc_font);
+				}
+				else
+				{
+					delete font;
+				}
 			}
-			else
-			{
-				delete font;
-			}
+		}
+		else
+		{
+			file->Close();
+
+			delete file;
 		}
 
 		return alloc_null();
 	}
 
-	value lime_font_render_glyph(value fontHandle, int index, value data, int flags)
+	int lime_font_render_glyph(value fontHandle, int index, value data, int flags)
 	{
 		Font *font = (Font *)val_data(fontHandle);
 
 		Bytes bytes(data);
 
-		if (font->RenderGlyph(index, &bytes, 0, flags))
-		{
-			return bytes.Value(data);
-		}
-
-		return alloc_null();
+		return font->RenderGlyph(index, &bytes, 0, flags);
 	}
 
-	value lime_font_render_glyphs(value fontHandle, value indices, value data, int flags)
+	int lime_font_render_glyphs(value fontHandle, value indices, value data, int flags)
 	{
 		Font *font = (Font *)val_data(fontHandle);
 
@@ -637,12 +605,7 @@ namespace lime
 			_indices.push_back(val_int(val_array_i(indices, i)));
 		}
 
-		if (font->RenderGlyphs(_indices.data(), _indices.size(), &bytes, flags))
-		{
-			return bytes.Value(data);
-		}
-
-		return alloc_null();
+		return font->RenderGlyphs(_indices.data(), _indices.size(), &bytes, flags);
 	}
 
 	void lime_font_set_size(value fontHandle, int size)
@@ -673,8 +636,8 @@ namespace lime
 
 	void lime_gamepad_event_manager_register(value callback, value eventObject)
 	{
-		GamepadEvent::callback = new ValuePointer(callback);
-		GamepadEvent::eventObject = new ValuePointer(eventObject);
+		GamepadEvent::callback = new AutoGCRoot(callback);
+		GamepadEvent::eventObject = new AutoGCRoot(eventObject);
 	}
 
 	value lime_gamepad_get_device_guid(int id)
@@ -699,6 +662,11 @@ namespace lime
 		return name ? alloc_string(name) : alloc_null();
 	}
 
+	value lime_gamepad_get_power_info(int id)
+	{
+		return Gamepad::GetPowerInfo(id);
+	}
+
 	void lime_gamepad_rumble(int id, double lowFrequencyRumble, double highFrequencyRumble, int duration)
 	{
 		Gamepad::Rumble(id, lowFrequencyRumble, highFrequencyRumble, duration);
@@ -709,73 +677,88 @@ namespace lime
 		Gamepad::SetLED(id, red, green, blue);
 	}
 
-	value lime_gzip_compress(value buffer, value bytes)
+	bool lime_gzip_compress(value buffer, value bytes)
 	{
 		Bytes data(buffer);
+
 		Bytes result(bytes);
 
-		Zlib::Compress(GZIP, &data, &result);
-
-		return result.Value(bytes);
+		return Zlib::Compress(GZIP, &data, &result);
 	}
 
-	value lime_gzip_decompress(value buffer, value bytes)
+	bool lime_gzip_decompress(value buffer, value bytes)
 	{
 		Bytes data(buffer);
+
 		Bytes result(bytes);
 
-		Zlib::Decompress(GZIP, &data, &result);
-
-		return result.Value(bytes);
+		return Zlib::Decompress(GZIP, &data, &result);
 	}
 
-	value lime_image_encode(value buffer, int type, int quality, value bytes)
+	bool lime_image_encode(value buffer, int type, int quality, value bytes)
 	{
 		#ifdef LIME_SDL_IMAGE
-		ImageBuffer imageBuffer = ImageBuffer(buffer);
-		Bytes data = Bytes(bytes);
+		ImageBuffer imageBuffer(buffer);
+		Bytes data(bytes);
 
 		if (UniversalImage::Encode(&imageBuffer, &data, type, quality))
 		{
-			return data.Value(bytes);
+			return true;
 		}
-
-		return alloc_null();
-		#else
-		return alloc_null();
 		#endif
+
+		return false;
 	}
 
-
-	value lime_image_load_file(value data, value buffer) {
-
+	value lime_image_load_bytes(value data, value buffer)
+	{
 		#ifdef LIME_SDL_IMAGE
-		Resource resource = Resource (val_string (data));
-		ImageBuffer imageBuffer = ImageBuffer (buffer);
+		Bytes bytes(data);
+		File file(&bytes, true);
 
-		if (UniversalImage::Decode (&resource, &imageBuffer, nullptr)) {
-			return imageBuffer.Value (buffer);
+		if (file.handle)
+		{
+			ImageBuffer imageBuffer(buffer);
+			bool decoded = UniversalImage::Decode(&file, &imageBuffer, nullptr);
+			file.Close();
+
+			if (decoded)
+			{
+				return buffer;
+			}
+		}
+		else
+		{
+			file.Close();
 		}
 		#endif
 
-		return alloc_null ();
-
+		return alloc_null();
 	}
 
-	value lime_image_load_bytes(value data, value buffer) {
-
+	value lime_image_load_file(value data, value buffer)
+	{
 		#ifdef LIME_SDL_IMAGE
-		Bytes bytes = Bytes (data);
-		Resource resource = Resource (&bytes);
-		ImageBuffer imageBuffer = ImageBuffer (buffer);
+		File file(val_string(data), "rb");
 
-		if (UniversalImage::Decode (&resource, &imageBuffer, nullptr)) {
-			return imageBuffer.Value (buffer);
+		if (file.handle)
+		{
+			ImageBuffer imageBuffer(buffer);
+			bool decoded = UniversalImage::Decode(&file, &imageBuffer, nullptr);
+			file.Close();
+
+			if (decoded)
+			{
+				return buffer;
+			}
+		}
+		else
+		{
+			file.Close();
 		}
 		#endif
 
-		return alloc_null ();
-
+		return alloc_null();
 	}
 
 	double lime_jni_getenv()
@@ -789,8 +772,8 @@ namespace lime
 
 	void lime_joystick_event_manager_register(value callback, value eventObject)
 	{
-		JoystickEvent::callback = new ValuePointer(callback);
-		JoystickEvent::eventObject = new ValuePointer(eventObject);
+		JoystickEvent::callback = new AutoGCRoot(callback);
+		JoystickEvent::eventObject = new AutoGCRoot(eventObject);
 	}
 
 	value lime_joystick_get_device_guid(int id)
@@ -813,6 +796,11 @@ namespace lime
 	{
 		const char *name = Joystick::GetDeviceName(id);
 		return name ? alloc_string(name) : alloc_null();
+	}
+
+	value lime_joystick_get_power_info(int id)
+	{
+		return Joystick::GetPowerInfo(id);
 	}
 
 	int lime_joystick_get_num_axes(int id)
@@ -852,40 +840,38 @@ namespace lime
 
 	void lime_key_event_manager_register(value callback, value eventObject)
 	{
-		KeyEvent::callback = new ValuePointer(callback);
-		KeyEvent::eventObject = new ValuePointer(eventObject);
+		KeyEvent::callback = new AutoGCRoot(callback);
+		KeyEvent::eventObject = new AutoGCRoot(eventObject);
 	}
 
-	value lime_lzma_compress(value buffer, value bytes)
+	bool lime_lzma_compress(value buffer, value bytes)
 	{
 		Bytes data(buffer);
+
 		Bytes result(bytes);
 
-		LZMA::Compress(&data, &result);
-
-		return result.Value(bytes);
+		return LZMA::Compress(&data, &result);
 	}
 
-	value lime_lzma_decompress(value buffer, value bytes)
+	bool lime_lzma_decompress(value buffer, value bytes)
 	{
 		Bytes data(buffer);
+
 		Bytes result(bytes);
 
-		LZMA::Decompress(&data, &result);
-
-		return result.Value(bytes);
+		return LZMA::Decompress(&data, &result);
 	}
 
 	void lime_mouse_event_manager_register(value callback, value eventObject)
 	{
-		MouseEvent::callback = new ValuePointer(callback);
-		MouseEvent::eventObject = new ValuePointer(eventObject);
+		MouseEvent::callback = new AutoGCRoot(callback);
+		MouseEvent::eventObject = new AutoGCRoot(eventObject);
 	}
 
 	void lime_orientation_event_manager_register(value callback, value eventObject)
 	{
-		OrientationEvent::callback = new ValuePointer(callback);
-		OrientationEvent::eventObject = new ValuePointer(eventObject);
+		OrientationEvent::callback = new AutoGCRoot(callback);
+		OrientationEvent::eventObject = new AutoGCRoot(eventObject);
 	}
 
 
@@ -930,14 +916,14 @@ namespace lime
 
 	void lime_render_event_manager_register(value callback, value eventObject)
 	{
-		RenderEvent::callback = new ValuePointer(callback);
-		RenderEvent::eventObject = new ValuePointer(eventObject);
+		RenderEvent::callback = new AutoGCRoot(callback);
+		RenderEvent::eventObject = new AutoGCRoot(eventObject);
 	}
 
 	void lime_sensor_event_manager_register(value callback, value eventObject)
 	{
-		SensorEvent::callback = new ValuePointer(callback);
-		SensorEvent::eventObject = new ValuePointer(eventObject);
+		SensorEvent::callback = new AutoGCRoot(callback);
+		SensorEvent::eventObject = new AutoGCRoot(eventObject);
 	}
 
 	value lime_system_get_directory(int type, HxString company, HxString title)
@@ -1034,6 +1020,11 @@ namespace lime
 		return System::GetTheme();
 	}
 
+	value lime_system_get_power_info()
+	{
+		return System::GetPowerInfo();
+	}
+
 	int lime_system_get_windows_console_mode(int handleType)
 	{
 		#if defined(HX_WINDOWS)
@@ -1117,20 +1108,20 @@ namespace lime
 
 	void lime_text_event_manager_register(value callback, value eventObject)
 	{
-		TextEvent::callback = new ValuePointer(callback);
-		TextEvent::eventObject = new ValuePointer(eventObject);
+		TextEvent::callback = new AutoGCRoot(callback);
+		TextEvent::eventObject = new AutoGCRoot(eventObject);
 	}
 
 	void lime_touch_event_manager_register(value callback, value eventObject)
 	{
-		TouchEvent::callback = new ValuePointer(callback);
-		TouchEvent::eventObject = new ValuePointer(eventObject);
+		TouchEvent::callback = new AutoGCRoot(callback);
+		TouchEvent::eventObject = new AutoGCRoot(eventObject);
 	}
 
 	void lime_gesture_event_manager_register(value callback, value eventObject)
 	{
-		GestureEvent::callback = new ValuePointer(callback);
-		GestureEvent::eventObject = new ValuePointer(eventObject);
+		GestureEvent::callback = new AutoGCRoot(callback);
+		GestureEvent::eventObject = new AutoGCRoot(eventObject);
 	}
 
 	int lime_window_alert(value window, int type, HxString message, HxString title, value buttons)
@@ -1184,8 +1175,8 @@ namespace lime
 
 	void lime_window_event_manager_register(value callback, value eventObject)
 	{
-		WindowEvent::callback = new ValuePointer(callback);
-		WindowEvent::eventObject = new ValuePointer(eventObject);
+		WindowEvent::callback = new AutoGCRoot(callback);
+		WindowEvent::eventObject = new AutoGCRoot(eventObject);
 	}
 
 	void lime_window_focus(value window)
@@ -1217,7 +1208,7 @@ namespace lime
 		Window *targetWindow = (Window *)val_data(window);
 		DisplayMode displayMode;
 		targetWindow->GetDisplayMode(&displayMode);
-		return (value)displayMode.Value();
+		return displayMode.Value();
 	}
 
 	int lime_window_get_height(value window)
@@ -1286,22 +1277,12 @@ namespace lime
 		targetWindow->Move(x, y);
 	}
 
-	value lime_window_read_pixels(value window, value rect, value imageBuffer)
+	void lime_window_read_pixels(value window, value rect, value imageBuffer)
 	{
 		Window *targetWindow = (Window *)val_data(window);
 		ImageBuffer buffer(imageBuffer);
-
-		if (!val_is_null(rect))
-		{
-			Rectangle _rect = Rectangle(rect);
-			targetWindow->ReadPixels(&buffer, &_rect);
-		}
-		else
-		{
-			targetWindow->ReadPixels(&buffer, NULL);
-		}
-
-		return buffer.Value(imageBuffer);
+		Rectangle rectangle(rect);
+		targetWindow->ReadPixels(&buffer, &rectangle);
 	}
 
 	void lime_window_resize(value window, int width, int height)
@@ -1334,13 +1315,11 @@ namespace lime
 		targetWindow->SetCursor((SystemCursor)cursor);
 	}
 
-	value lime_window_set_display_mode(value window, value displayMode)
+	void lime_window_set_display_mode(value window, value mode)
 	{
 		Window *targetWindow = (Window *)val_data(window);
-		DisplayMode _displayMode(displayMode);
-		targetWindow->SetDisplayMode(&_displayMode);
-		targetWindow->GetDisplayMode(&_displayMode);
-		return (value)_displayMode.Value();
+		DisplayMode displayMode(mode);
+		targetWindow->SetDisplayMode(&displayMode);
 	}
 
 	bool lime_window_set_fullscreen(value window, bool fullscreen)
@@ -1352,7 +1331,7 @@ namespace lime
 	void lime_window_set_icon(value window, value buffer)
 	{
 		Window *targetWindow = (Window *)val_data(window);
-		ImageBuffer imageBuffer = ImageBuffer(buffer);
+		ImageBuffer imageBuffer(buffer);
 		targetWindow->SetIcon(&imageBuffer);
 	}
 
@@ -1440,24 +1419,22 @@ namespace lime
 		targetWindow->WarpMouse(x, y);
 	}
 
-	value lime_zlib_compress(value buffer, value bytes)
+	bool lime_zlib_compress(value buffer, value bytes)
 	{
 		Bytes data(buffer);
+
 		Bytes result(bytes);
 
-		Zlib::Compress(ZLIB, &data, &result);
-
-		return result.Value(bytes);
+		return Zlib::Compress(ZLIB, &data, &result);
 	}
 
-	value lime_zlib_decompress(value buffer, value bytes)
+	bool lime_zlib_decompress(value buffer, value bytes)
 	{
 		Bytes data(buffer);
+
 		Bytes result(bytes);
 
-		Zlib::Decompress(ZLIB, &data, &result);
-
-		return result.Value(bytes);
+		return Zlib::Decompress(ZLIB, &data, &result);
 	}
 
 	value lime_touch_get_devices()
@@ -1485,11 +1462,11 @@ namespace lime
 	DEFINE_PRIME1(lime_application_quit);
 	DEFINE_PRIME2v(lime_application_set_frame_rate);
 	DEFINE_PRIME1(lime_application_update);
-	DEFINE_PRIME3(lime_bytes_from_data_pointer);
 	DEFINE_PRIME1(lime_bytes_get_data_pointer);
 	DEFINE_PRIME2(lime_bytes_get_data_pointer_offset);
 	DEFINE_PRIME2(lime_bytes_read_file);
 	DEFINE_PRIME2v(lime_bytes_write_file);
+	DEFINE_PRIME2v(lime_haxe_resource_init);
 	DEFINE_PRIME1(lime_cffi_get_native_pointer);
 	DEFINE_PRIME2v(lime_clipboard_event_manager_register);
 	DEFINE_PRIME0(lime_clipboard_get_text);
@@ -1501,10 +1478,6 @@ namespace lime
 	DEFINE_PRIME5v(lime_file_dialog_open_directory);
 	DEFINE_PRIME8v(lime_file_dialog_open_file);
 	DEFINE_PRIME7v(lime_file_dialog_save_file);
-	DEFINE_PRIME1(lime_file_watcher_create);
-	DEFINE_PRIME3(lime_file_watcher_add_directory);
-	DEFINE_PRIME2v(lime_file_watcher_remove_directory);
-	DEFINE_PRIME1v(lime_file_watcher_update);
 	DEFINE_PRIME1(lime_font_get_ascender);
 	DEFINE_PRIME1(lime_font_get_descender);
 	DEFINE_PRIME1(lime_font_get_family_name);
@@ -1530,6 +1503,7 @@ namespace lime
 	DEFINE_PRIME2v(lime_gamepad_event_manager_register);
 	DEFINE_PRIME1(lime_gamepad_get_device_guid);
 	DEFINE_PRIME1(lime_gamepad_get_device_name);
+	DEFINE_PRIME1(lime_gamepad_get_power_info);
 	DEFINE_PRIME4v(lime_gamepad_rumble);
 	DEFINE_PRIME4v(lime_gamepad_set_led);
 	DEFINE_PRIME2(lime_gzip_compress);
@@ -1541,6 +1515,7 @@ namespace lime
 	DEFINE_PRIME2v(lime_joystick_event_manager_register);
 	DEFINE_PRIME1(lime_joystick_get_device_guid);
 	DEFINE_PRIME1(lime_joystick_get_device_name);
+	DEFINE_PRIME1(lime_joystick_get_power_info);
 	DEFINE_PRIME1(lime_joystick_get_num_axes);
 	DEFINE_PRIME1(lime_joystick_get_num_buttons);
 	DEFINE_PRIME1(lime_joystick_get_num_hats);
@@ -1568,6 +1543,7 @@ namespace lime
 	DEFINE_PRIME0(lime_system_get_platform_version);
 	DEFINE_PRIME0(lime_system_get_timer);
 	DEFINE_PRIME0(lime_system_get_theme);
+	DEFINE_PRIME0(lime_system_get_power_info);
 	DEFINE_PRIME1(lime_system_get_windows_console_mode);
 	DEFINE_PRIME1v(lime_system_open_file);
 	DEFINE_PRIME2v(lime_system_open_url);
@@ -1601,13 +1577,13 @@ namespace lime
 	DEFINE_PRIME1(lime_window_get_x);
 	DEFINE_PRIME1(lime_window_get_y);
 	DEFINE_PRIME3v(lime_window_move);
-	DEFINE_PRIME3(lime_window_read_pixels);
+	DEFINE_PRIME3v(lime_window_read_pixels);
 	DEFINE_PRIME3v(lime_window_resize);
 	DEFINE_PRIME3v(lime_window_set_minimum_size);
 	DEFINE_PRIME3v(lime_window_set_maximum_size);
 	DEFINE_PRIME2(lime_window_set_borderless);
 	DEFINE_PRIME2v(lime_window_set_cursor);
-	DEFINE_PRIME2(lime_window_set_display_mode);
+	DEFINE_PRIME2v(lime_window_set_display_mode);
 	DEFINE_PRIME2(lime_window_set_fullscreen);
 	DEFINE_PRIME2v(lime_window_set_icon);
 	DEFINE_PRIME2(lime_window_set_maximized);
@@ -1666,12 +1642,22 @@ extern "C" int lime_opengl_register_prims()
 }
 #endif
 
+#ifdef LIME_BGFX
+extern "C" int lime_bgfx_register_prims();
+#else
+extern "C" int lime_bgfx_register_prims()
+{
+	return 0;
+}
+#endif
+
 extern "C" int lime_register_prims()
 {
 	lime_cairo_register_prims();
 	lime_harfbuzz_register_prims();
 	lime_ma_register_prims();
 	lime_opengl_register_prims();
+	lime_bgfx_register_prims();
 
 	return 0;
 }
