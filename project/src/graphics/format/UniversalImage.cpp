@@ -8,12 +8,13 @@
 #include <SDL3_image/SDL_image.h>
 
 #include <climits>
+#include <cstring>
 #include <thread>
 #include <vector>
- 
+
 #if defined(_MSC_VER)
     #ifndef __attribute__
-        #define __attribute__(x) 
+        #define __attribute__(x)
     #endif
     #ifndef __deprecated__
         #define __deprecated__
@@ -29,9 +30,10 @@ namespace lime {
 
     static bool DecodeAnimation_Stitched(SDL_IOStream* io, ImageBuffer* imageBuffer) {
         Sint64 start = SDL_TellIO(io);
-        
+        if (start < 0) return false;
+
         IMG_Animation* anim = IMG_LoadAnimation_IO(io, false);
-        
+
         if (!anim || anim->count <= 1) {
             if (anim) IMG_FreeAnimation(anim);
             SDL_SeekIO(io, start, SDL_IO_SEEK_SET);
@@ -46,13 +48,13 @@ namespace lime {
         imageBuffer->transparent = true;
 
         uint8_t* dest = imageBuffer->data->buffer->b;
-        size_t row_stride = frame_w * 4;
-        size_t total_stride = row_stride * frame_count;
+        size_t row_stride = (size_t)frame_w * 4;
+        size_t total_stride = row_stride * (size_t)frame_count;
 
         for (int f = 0; f < frame_count; ++f) {
             SDL_Surface* surface = anim->frames[f];
             SDL_Surface* rgba_surface = surface;
-            
+
             if (surface->format != SDL_PIXELFORMAT_RGBA32) {
                 rgba_surface = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_RGBA32);
             }
@@ -62,8 +64,8 @@ namespace lime {
                 int src_pitch = rgba_surface->pitch;
 
                 for (int y = 0; y < frame_h; ++y) {
-                    memcpy(dest + (y * total_stride) + (f * row_stride),
-                           src_pixels + (y * src_pitch),
+                    memcpy(dest + ((size_t)y * total_stride) + ((size_t)f * row_stride),
+                           src_pixels + ((size_t)y * (size_t)src_pitch),
                            row_stride);
                 }
 
@@ -79,15 +81,19 @@ namespace lime {
 
     #ifndef __SWITCH__
     static bool DecodeJXL_Multithreaded(SDL_IOStream* io, ImageBuffer* imageBuffer) {
-        Sint64 dataSize = SDL_GetIOSize(io);
-        if (dataSize <= 0) return false;
+        Sint64 start = SDL_TellIO(io);
+        if (start < 0) return false;
 
-        uint8_t* data = (uint8_t*)SDL_malloc((size_t)dataSize);
+        Sint64 totalSize = SDL_GetIOSize(io);
+        if (totalSize <= start) return false;
+
+        size_t dataSize = (size_t)(totalSize - start);
+        uint8_t* data = (uint8_t*)SDL_malloc(dataSize);
         if (!data) return false;
-        
-        SDL_SeekIO(io, 0, SDL_IO_SEEK_SET);
-        if (SDL_ReadIO(io, data, (size_t)dataSize) != (size_t)dataSize) {
+
+        if (SDL_ReadIO(io, data, dataSize) != dataSize) {
             SDL_free(data);
+            SDL_SeekIO(io, start, SDL_IO_SEEK_SET);
             return false;
         }
 
@@ -107,7 +113,7 @@ namespace lime {
 
         JxlDecoderSetCoalescing(dec, JXL_TRUE);
         JxlDecoderSubscribeEvents(dec, JXL_DEC_BASIC_INFO | JXL_DEC_FRAME | JXL_DEC_FULL_IMAGE);
-        JxlDecoderSetInput(dec, data, (size_t)dataSize);
+        JxlDecoderSetInput(dec, data, dataSize);
 
         JxlBasicInfo info;
         JxlPixelFormat format = {4, JXL_TYPE_UINT8, JXL_NATIVE_ENDIAN, 0};
@@ -126,25 +132,25 @@ namespace lime {
             } else if (status == JXL_DEC_NEED_IMAGE_OUT_BUFFER) {
                 size_t buffer_size;
                 if (JxlDecoderImageOutBufferSize(dec, &format, &buffer_size) != JXL_DEC_SUCCESS) break;
-                
+
                 current_frame.resize(buffer_size);
                 if (JxlDecoderSetImageOutBuffer(dec, &format, current_frame.data(), buffer_size) != JXL_DEC_SUCCESS) break;
             } else if (status == JXL_DEC_FULL_IMAGE) {
                 frames.push_back(current_frame);
-                success = true; 
+                success = true;
             } else if (status == JXL_DEC_SUCCESS) {
-                break; 
+                break;
             }
         }
 
         if (success && !frames.empty()) {
             size_t frame_count = frames.size();
-            
-            imageBuffer->Resize(info.xsize * frame_count, info.ysize, 32);
+
+            imageBuffer->Resize((int)(info.xsize * frame_count), (int)info.ysize, 32);
             imageBuffer->transparent = (info.alpha_bits > 0);
 
             uint8_t* dest = imageBuffer->data->buffer->b;
-            size_t row_stride = info.xsize * 4;
+            size_t row_stride = (size_t)info.xsize * 4;
             size_t total_stride = row_stride * frame_count;
 
             for (size_t f = 0; f < frame_count; ++f) {
@@ -164,22 +170,15 @@ namespace lime {
     }
     #endif
 
-    bool UniversalImage::Decode (Resource *resource, ImageBuffer *imageBuffer, const char* formatExt) {
+    bool UniversalImage::Decode(File *file, ImageBuffer *imageBuffer, const char* formatExt) {
+        if (!file || !file->handle || !imageBuffer) return false;
 
-        if (!resource) return false;
+        SDL_IOStream *io = file->handle;
 
-        SDL_IOStream *io = nullptr;
-
-        if (resource->path) {
-            io = SDL_IOFromFile (resource->path, "rb");
-        } else if (resource->data) {
-            io = SDL_IOFromConstMem (resource->data->b, resource->data->length);
-        }
-
-        if (!io) return false;
+        Sint64 start = SDL_TellIO(io);
+        if (start < 0) return false;
 
         bool is_jxl = false;
-        Sint64 start = SDL_TellIO(io);
         uint8_t magic[12];
 
         if (SDL_ReadIO(io, magic, 12) == 12) {
@@ -196,31 +195,20 @@ namespace lime {
 
         #ifndef __SWITCH__
         if (is_jxl) {
-            bool result = DecodeJXL_Multithreaded(io, imageBuffer);
-            SDL_CloseIO(io);
-            return result;
+            return DecodeJXL_Multithreaded(io, imageBuffer);
         }
         #endif
 
         if (DecodeAnimation_Stitched(io, imageBuffer)) {
-            SDL_CloseIO(io);
             return true;
         }
 
         SDL_Surface *surface = nullptr;
-        
-        if (formatExt) {
-            surface = IMG_LoadTyped_IO (io, false, formatExt);
-        } else {
-            surface = IMG_Load_IO (io, false);
-        }
 
-        if (!surface && resource->path) {
-            const char *ext = strrchr(resource->path, '.');
-            if (ext) {
-                SDL_SeekIO(io, 0, SDL_IO_SEEK_SET);
-                surface = IMG_LoadTyped_IO (io, false, ext + 1);
-            }
+        if (formatExt && *formatExt) {
+            surface = IMG_LoadTyped_IO(io, false, formatExt);
+        } else {
+            surface = IMG_Load_IO(io, false);
         }
 
         if (!surface) {
@@ -228,46 +216,46 @@ namespace lime {
             surface = IMG_LoadTyped_IO(io, false, "TGA");
         }
 
-        SDL_CloseIO(io);
-
         if (!surface) return false;
 
         if (surface->format != SDL_PIXELFORMAT_RGBA32) {
             SDL_Surface *old_surface = surface;
-            surface = SDL_ConvertSurface (old_surface, SDL_PIXELFORMAT_RGBA32);
-            SDL_DestroySurface (old_surface);
+            surface = SDL_ConvertSurface(old_surface, SDL_PIXELFORMAT_RGBA32);
+            SDL_DestroySurface(old_surface);
         }
 
         if (!surface) return false;
 
-        imageBuffer->Resize (surface->w, surface->h, 32);
-        
+        imageBuffer->Resize(surface->w, surface->h, 32);
+
         if (surface->pitch == surface->w * 4) {
-            memcpy (imageBuffer->data->buffer->b, surface->pixels, (size_t)(surface->h * surface->pitch));
+            memcpy(imageBuffer->data->buffer->b, surface->pixels, (size_t)surface->h * (size_t)surface->pitch);
         } else {
             for (int y = 0; y < surface->h; y++) {
-                memcpy (imageBuffer->data->buffer->b + y * surface->w * 4, (uint8_t*)surface->pixels + y * surface->pitch, surface->w * 4);
+                memcpy(imageBuffer->data->buffer->b + (size_t)y * (size_t)surface->w * 4,
+                       (uint8_t*)surface->pixels + (size_t)y * (size_t)surface->pitch,
+                       (size_t)surface->w * 4);
             }
         }
 
-        SDL_DestroySurface (surface);
+        SDL_DestroySurface(surface);
         return true;
     }
 
-    bool UniversalImage::Encode (ImageBuffer *imageBuffer, Bytes *bytes, int type, int quality) {
+    bool UniversalImage::Encode(ImageBuffer *imageBuffer, Bytes *bytes, int type, int quality) {
         if (!imageBuffer || !imageBuffer->data || !bytes) {
             return false;
         }
 
         int width = imageBuffer->width;
         int height = imageBuffer->height;
-        
+
         int pitch = width * 4;
         SDL_Surface *surface = SDL_CreateSurfaceFrom(
-            width, 
-            height, 
-            SDL_PIXELFORMAT_RGBA32, 
-            imageBuffer->data->buffer->b, 
+            width,
+            height,
+            SDL_PIXELFORMAT_RGBA32,
+            imageBuffer->data->buffer->b,
             pitch
         );
 
@@ -333,5 +321,5 @@ namespace lime {
 
         return success;
     }
-    
+
 }

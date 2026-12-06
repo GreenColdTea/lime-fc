@@ -2,14 +2,14 @@
 #define LIME_GRAPHICS_FORMAT_UNIVERSALIMAGE_H
 
 #include <graphics/ImageBuffer.h>
-#include <utils/Resource.h>
+#include <utils/File.h>
 
 namespace lime {
 
     
     class UniversalImage {
         public:
-            static bool Decode (Resource *resource, ImageBuffer *imageBuffer, const char* formatExt);
+            static bool Decode (File *file, ImageBuffer *imageBuffer, const char* formatExt);
 
             static bool Encode (ImageBuffer *imageBuffer, Bytes *bytes, int type, int quality = 90);
     };
