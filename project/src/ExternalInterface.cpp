@@ -695,19 +695,24 @@ namespace lime
 		return Zlib::Decompress(GZIP, &data, &result);
 	}
 
-	bool lime_image_encode(value buffer, int type, int quality, value bytes)
+	value lime_image_encode(value buffer, int type, int quality, value bytes)
 	{
 		#ifdef LIME_SDL_IMAGE
 		ImageBuffer imageBuffer(buffer);
-		Bytes data(bytes);
+		bool ok = false;
 
-		if (UniversalImage::Encode(&imageBuffer, &data, type, quality))
 		{
-			return true;
+			Bytes data(bytes);
+			ok = UniversalImage::Encode(&imageBuffer, &data, type, quality);
+		}
+
+		if (ok)
+		{
+			return bytes;
 		}
 		#endif
 
-		return false;
+		return alloc_null();
 	}
 
 	value lime_image_load_bytes(value data, value buffer)

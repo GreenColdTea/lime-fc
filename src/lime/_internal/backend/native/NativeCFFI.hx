@@ -66,7 +66,7 @@ class NativeCFFI
 	private static final lime_gamepad_event_manager_register = Prime.load("lime", "lime_gamepad_event_manager_register", "oov");
 	private static final lime_gzip_compress = Prime.load("lime", "lime_gzip_compress", "oob");
 	private static final lime_gzip_decompress = Prime.load("lime", "lime_gzip_decompress", "oob");
-	private static final lime_image_encode = Prime.load("lime", "lime_image_encode", "oiiob");
+	private static final lime_image_encode = Prime.load("lime", "lime_image_encode", "oiioo");
 	private static final lime_image_load_bytes = Prime.load("lime", "lime_image_load_bytes", "oob");
 	private static final lime_image_load_file = Prime.load("lime", "lime_image_load_file", "oob");
 	private static final lime_joystick_get_device_guid = Prime.load("lime", "lime_joystick_get_device_guid", "io");
@@ -153,11 +153,6 @@ class NativeCFFI
 	private static final lime_window_set_always_on_top = Prime.load("lime", "lime_window_set_always_on_top", "obb");
 	private static final lime_window_warp_mouse = Prime.load("lime", "lime_window_warp_mouse", "oiiv");
 	private static final lime_window_event_manager_register = Prime.load("lime", "lime_window_event_manager_register", "oov");
-	private static final lime_animation_decoder_open_file = Prime.load("lime", "lime_animation_decoder_open_file", "ooo");
-	private static final lime_animation_decoder_open_bytes = Prime.load("lime", "lime_animation_decoder_open_bytes", "ooo");
-	private static final lime_animation_decoder_get_frame = Prime.load("lime", "lime_animation_decoder_get_frame", "oob");
-	private static final lime_animation_decoder_get_status = Prime.load("lime", "lime_animation_decoder_get_status", "oi");
-	private static final lime_animation_decoder_reset = Prime.load("lime", "lime_animation_decoder_reset", "ob");
 	private static final lime_zlib_compress = Prime.load("lime", "lime_zlib_compress", "oob");
 	private static final lime_zlib_decompress = Prime.load("lime", "lime_zlib_decompress", "oob");
 	private static final lime_touch_get_devices = Prime.load("lime", "lime_touch_get_devices", "o");
@@ -305,11 +300,6 @@ class NativeCFFI
 	private static final lime_window_set_always_on_top = CFFI.load("lime", "lime_window_set_always_on_top", 2);
 	private static final lime_window_warp_mouse = CFFI.load("lime", "lime_window_warp_mouse", 3);
 	private static final lime_window_event_manager_register = CFFI.load("lime", "lime_window_event_manager_register", 2);
-	private static final lime_animation_decoder_open_file = CFFI.load("lime", "lime_animation_decoder_open_file", 2);
-	private static final lime_animation_decoder_open_bytes = CFFI.load("lime", "lime_animation_decoder_open_bytes", 2);
-	private static final lime_animation_decoder_get_frame = CFFI.load("lime", "lime_animation_decoder_get_frame", 2);
-	private static final lime_animation_decoder_get_status = CFFI.load("lime", "lime_animation_decoder_get_status", 1);
-	private static final lime_animation_decoder_reset = CFFI.load("lime", "lime_animation_decoder_reset", 1);
 	private static final lime_zlib_compress = CFFI.load("lime", "lime_zlib_compress", 2);
 	private static final lime_zlib_decompress = CFFI.load("lime", "lime_zlib_decompress", 2);
 	private static final lime_touch_get_devices = CFFI.load("lime", "lime_touch_get_devices", 0);

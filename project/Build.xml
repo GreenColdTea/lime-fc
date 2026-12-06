@@ -240,21 +240,12 @@
 			<compilerflag value="-I${NATIVE_TOOLKIT_PATH}/sdl_image/external/libwebp/src" />
 			
 			<compilerflag value="-DLIME_SDL_IMAGE" />
-			<compilerflag value="-DWEBP_DLL=0" />
 			<compilerflag value="-DWEBP_EXTERN=extern" />
+			<compilerflag value="-DWEBP_DLL=0" />
 			<compilerflag value="-DJXL_STATIC_DEFINE" />
 			<compilerflag value="-DJXL_THREADS_STATIC_DEFINE" if="android || ios || switch || nx || HX_NX" />
 
 			<file name="src/graphics/format/UniversalImage.cpp" />
-
-			<section if="LIME_HASHLINK">
-
-				<includePath name="${NATIVE_TOOLKIT_PATH}/sdl_image/external/libtiff/build-win/libtiff" />
-    			<includePath name="${NATIVE_TOOLKIT_PATH}/sdl_image/external/libtiff/libtiff" />
-
-				<exclude name="lib/sdl_image/IMG_tif.c" />
-
-			</section>
 
 		</section>
 
@@ -382,6 +373,10 @@
 		</section>
 
 		<files id="native-toolkit-cairo" if="LIME_CAIRO" />
+		<files id="native-toolkit-freetype" if="LIME_FREETYPE" />
+		<files id="native-toolkit-harfbuzz" if="LIME_HARFBUZZ" />
+		<files id="native-toolkit-lzma" if="LIME_LZMA" />
+		<files id="native-toolkit-vorbis" if="LIME_OGG" />
 		<files id="native-toolkit-ogg" if="LIME_OGG" />
 		<files id="native-toolkit-opusfile" if="LIME_OPUS" />
 		<files id="native-toolkit-opus" if="LIME_OPUS" />

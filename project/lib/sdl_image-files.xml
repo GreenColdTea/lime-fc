@@ -36,6 +36,12 @@
 			<compilerflag value="-DWEBP_EXTERN=extern" />
 			<compilerflag value="-DJXL_STATIC_DEFINE" />
 
+			<section if="isMsvc">
+
+				<compilerflag value="-DJXL_DEPRECATED=" />
+
+			</section>
+
 			<section>
 
 				<compilerflag value="-DLOAD_SVG" />
