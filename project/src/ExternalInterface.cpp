@@ -720,50 +720,38 @@ namespace lime
 		#ifdef LIME_SDL_IMAGE
 		Bytes bytes(data);
 		File file(&bytes, true);
+		bool decoded = false;
 
 		if (file.handle)
 		{
 			ImageBuffer imageBuffer(buffer);
-			bool decoded = UniversalImage::Decode(&file, &imageBuffer, nullptr);
-			file.Close();
+			decoded = UniversalImage::Decode(&file, &imageBuffer, nullptr);
+		}
 
-			if (decoded)
-			{
-				return buffer;
-			}
-		}
-		else
-		{
-			file.Close();
-		}
+		file.Close();
+		return alloc_bool(decoded);
 		#endif
 
-		return alloc_null();
+		return alloc_bool(false);
 	}
 
 	value lime_image_load_file(value data, value buffer)
 	{
 		#ifdef LIME_SDL_IMAGE
 		File file(val_string(data), "rb");
+		bool decoded = false;
 
 		if (file.handle)
 		{
 			ImageBuffer imageBuffer(buffer);
-			bool decoded = UniversalImage::Decode(&file, &imageBuffer, nullptr);
-			file.Close();
+			decoded = UniversalImage::Decode(&file, &imageBuffer, nullptr);
+		}
 
-			if (decoded)
-			{
-				return buffer;
-			}
-		}
-		else
-		{
-			file.Close();
-		}
+		file.Close();
+		return alloc_bool(decoded);
 		#endif
 
-		return alloc_null();
+		return alloc_bool(false);
 	}
 
 	double lime_jni_getenv()

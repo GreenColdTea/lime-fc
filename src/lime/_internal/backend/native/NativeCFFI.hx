@@ -67,8 +67,8 @@ class NativeCFFI
 	private static final lime_gzip_compress = Prime.load("lime", "lime_gzip_compress", "oob");
 	private static final lime_gzip_decompress = Prime.load("lime", "lime_gzip_decompress", "oob");
 	private static final lime_image_encode = Prime.load("lime", "lime_image_encode", "oiioo");
-	private static final lime_image_load_bytes = Prime.load("lime", "lime_image_load_bytes", "oob");
-	private static final lime_image_load_file = Prime.load("lime", "lime_image_load_file", "oob");
+	private static final lime_image_load_bytes = Prime.load("lime", "lime_image_load_bytes", "ooo");
+	private static final lime_image_load_file = Prime.load("lime", "lime_image_load_file", "ooo");
 	private static final lime_joystick_get_device_guid = Prime.load("lime", "lime_joystick_get_device_guid", "io");
 	private static final lime_joystick_get_device_name = Prime.load("lime", "lime_joystick_get_device_name", "io");
 	private static final lime_joystick_get_power_info = Prime.load("lime", "lime_joystick_get_power_info", "io");
